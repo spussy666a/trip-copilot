@@ -1,0 +1,37 @@
+# === 环境变量与敏感凭证（强屏蔽，防止密钥泄露）===
+.env
+.env.*
+!.env.example
+
+# === 运行产物与个人行程报告（强屏蔽，防止个人出行隐私泄露到公开仓库）===
+outputs/
+
+# === 本地缓存与 SQLite 数据库 ===
+.cache/
+*.db
+*.sqlite
+*.sqlite*
+
+# === Python 虚拟环境与编译缓存 ===
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# === 测试、Lint 与类型检查缓存 ===
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# === 操作系统与 IDE 配置 ===
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

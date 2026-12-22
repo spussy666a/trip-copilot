@@ -1,0 +1,2029 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>trip-copilot 决策工作台预览 · 上海 → 成都（周末 2 晚）</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --primary-soft: #eff6ff;
+      --primary-ring: rgba(37, 99, 235, 0.16);
+      --green: #059669;
+      --green-soft: #ecfdf5;
+      --green-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --red-border: #fecaca;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .demo-banner {
+      background: linear-gradient(90deg, #0f172a 0%, #1e293b 55%, #1d4ed8 100%);
+      color: #f8fafc;
+      padding: 10px 20px;
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .demo-banner strong {
+      color: #93c5fd;
+      font-weight: 600;
+    }
+
+    .demo-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-radius: 999px;
+      padding: 2px 10px;
+      font-size: 12px;
+      color: #e0f2fe;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 18px 18px 56px;
+    }
+
+    /* Sticky Summary Header */
+    .summary-bar {
+      position: sticky;
+      top: 10px;
+      z-index: 40;
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-md);
+      padding: 16px 20px;
+      margin-bottom: 16px;
+    }
+
+    .summary-top {
+      display: grid;
+      grid-template-columns: minmax(220px, 1.25fr) minmax(240px, 1fr) minmax(240px, 1fr) auto;
+      gap: 16px;
+      align-items: center;
+    }
+
+    .route-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .route-title h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .route-sub {
+      margin-top: 4px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .kpi-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--text);
+      margin-top: 2px;
+      letter-spacing: -0.02em;
+    }
+
+    .kpi-value.over-budget { color: var(--red); }
+    .kpi-value.in-budget { color: var(--primary-dark); }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+
+    .summary-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: var(--radius-sm);
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+      background: var(--primary-soft);
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      background: var(--primary-dark);
+      border-color: var(--primary-dark);
+      color: #ffffff;
+    }
+
+    .btn-sm {
+      padding: 6px 11px;
+      font-size: 12px;
+    }
+
+    .status-strip {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .provider-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+
+    .badge-ok { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+    .badge-info { background: var(--primary-soft); color: var(--primary-dark); border-color: #bfdbfe; }
+    .badge-warn { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .badge-danger { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+    .badge-neutral { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border-color: #ddd6fe; }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      display: inline-block;
+      background: currentColor;
+    }
+
+    /* Controls Bar */
+    .controls-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      padding: 14px 18px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .slider-group {
+      flex: 1 1 320px;
+      max-width: 520px;
+    }
+
+    .slider-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+
+    .slider-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+
+    .toggles-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s ease;
+    }
+
+    .toggle-pill:hover {
+      border-color: var(--primary);
+    }
+
+    .toggle-pill.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary-dark);
+      font-weight: 600;
+    }
+
+    .toggle-pill input {
+      accent-color: var(--primary);
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    /* Main Dual-Column Grid */
+    .main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.95fr);
+      gap: 16px;
+      align-items: start;
+      margin-bottom: 18px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      padding: 16px 18px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-desc {
+      margin: 3px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Pareto Chart */
+    .chart-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      position: relative;
+    }
+
+    .chart-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 6px;
+      align-items: center;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .pareto-svg {
+      width: 100%;
+      height: 215px;
+      display: block;
+    }
+
+    .pareto-point {
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+
+    /* Cards List */
+    .card-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .option-card {
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      background: var(--surface);
+      cursor: pointer;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+      position: relative;
+    }
+
+    .option-card:hover {
+      border-color: #93c5fd;
+      box-shadow: 0 3px 12px rgba(37, 99, 235, 0.08);
+    }
+
+    .option-card.selected {
+      border-color: var(--primary);
+      background: #f8fbff;
+      box-shadow: 0 0 0 3px var(--primary-ring);
+    }
+
+    .card-row-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .card-main-title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .price-block {
+      text-align: right;
+      flex-shrink: 0;
+    }
+
+    .price-big {
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--text);
+      line-height: 1.15;
+    }
+
+    .price-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .schedule-line {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    .time-range {
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      font-size: 14px;
+    }
+
+    .duration-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 7px;
+      font-size: 12px;
+    }
+
+    .chip {
+      background: #f1f5f9;
+      color: #334155;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 12px;
+    }
+
+    .chip-d2d {
+      background: #eff6ff;
+      color: #1e40af;
+      font-weight: 600;
+    }
+
+    .chip-hidden {
+      background: var(--amber-soft);
+      color: #92400e;
+      border: 1px solid var(--amber-border);
+    }
+
+    .card-meta-grid {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .card-footer {
+      margin-top: 9px;
+      padding-top: 7px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .rank-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: 6px;
+      background: #e2e8f0;
+      color: #334155;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .rank-badge.top1 {
+      background: var(--primary);
+      color: #ffffff;
+    }
+
+    .empty-state {
+      padding: 24px 16px;
+      text-align: center;
+      background: var(--surface-soft);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    /* Bottom Decision Area */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .alert-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .alert-card {
+      border-radius: 10px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+
+    .alert-high {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: #7f1d1d;
+    }
+
+    .alert-medium {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #78350f;
+    }
+
+    .alert-low {
+      background: var(--primary-soft);
+      border-color: #bfdbfe;
+      color: #1e3a8a;
+    }
+
+    .alert-ok {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: #065f46;
+    }
+
+    .alert-title {
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+
+    .alert-suggestion {
+      margin-top: 5px;
+      font-size: 12px;
+      opacity: 0.92;
+    }
+
+    /* Date Matrix Bar Chart */
+    .date-chart {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 8px;
+      align-items: end;
+      height: 165px;
+      padding: 14px 8px 6px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+
+    .date-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      height: 100%;
+      justify-content: flex-end;
+      cursor: pointer;
+    }
+
+    .date-price {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+    }
+
+    .date-bar {
+      width: 100%;
+      max-width: 38px;
+      border-radius: 6px 6px 2px 2px;
+      background: #94a3b8;
+      transition: all 0.15s ease;
+    }
+
+    .date-col.selected .date-bar {
+      background: var(--primary);
+    }
+
+    .date-col.cheapest .date-bar {
+      background: var(--green);
+    }
+
+    .date-col:hover .date-bar {
+      filter: brightness(0.92);
+    }
+
+    .date-label {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+      text-align: center;
+      line-height: 1.25;
+    }
+
+    .date-col.selected .date-label {
+      color: var(--primary-dark);
+      font-weight: 700;
+    }
+
+    .timing-note {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      color: #065f46;
+      font-size: 12.5px;
+    }
+
+    /* Breakdown & Booking Actions */
+    .ledger-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+
+    .ledger-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      padding: 4px 0;
+      color: var(--text-secondary);
+    }
+
+    .ledger-row.total {
+      border-top: 1px solid var(--border);
+      margin-top: 6px;
+      padding-top: 8px;
+      font-size: 15px;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .booking-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .disclaimer-box {
+      margin-top: 12px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Rejected Collapsible */
+    details.rejected-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    details.rejected-box summary {
+      cursor: pointer;
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+    }
+
+    details.rejected-box summary::-webkit-details-marker { display: none; }
+
+    .rejected-list {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 10px;
+    }
+
+    .rejected-item {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+      font-size: 12.5px;
+    }
+
+    .rejected-item h4 {
+      margin: 0 0 6px;
+      font-size: 13.5px;
+      color: var(--text);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .rejected-item ul {
+      margin: 0;
+      padding-left: 16px;
+      color: var(--text-secondary);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 90;
+      max-width: 420px;
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 12px 16px;
+      border-radius: 10px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(12px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 1024px) {
+      .summary-top {
+        grid-template-columns: 1fr 1fr;
+      }
+      .main-grid,
+      .bottom-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .summary-top {
+        grid-template-columns: 1fr;
+      }
+      .summary-bar {
+        position: static;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-banner">
+    <div>
+      <strong>trip-copilot</strong> · 目标交互效果示例 · <strong>虚拟示例数据（上海 → 成都 周末 2 晚）</strong>
+    </div>
+    <span class="demo-pill">离线单文件原型 · 零外部 CDN · 纯本地交互</span>
+  </div>
+
+  <div class="container">
+    <!-- ① 顶部汇总与实时采集时间戳条 -->
+    <section class="summary-bar" aria-label="顶部行程组合汇总与实时采集状态">
+      <div class="summary-top">
+        <div>
+          <div class="route-title">
+            <h1>上海 → 成都</h1>
+            <span class="badge badge-info">周末往返参考 · 住 2 晚</span>
+            <span class="badge badge-neutral">1 成人 · 含 20kg 托运行李</span>
+          </div>
+          <div class="route-sub" id="summary-selection-line">
+            正在加载组合方案…
+          </div>
+        </div>
+
+        <div class="kpi-box">
+          <div class="kpi-label">
+            <span>当前组合全程含税总价（CNY）</span>
+            <span id="budget-badge" class="badge badge-ok">预算内</span>
+          </div>
+          <div class="kpi-value in-budget" id="kpi-total-price">¥0</div>
+          <div class="kpi-sub" id="kpi-price-sub">预算上限 ¥3,200</div>
+        </div>
+
+        <div class="kpi-box">
+          <div class="kpi-label">
+            <span>去程耗时（票面 / 门到门预估）</span>
+            <span class="badge badge-purple" id="kpi-mode-badge">直飞</span>
+          </div>
+          <div class="kpi-value" style="font-size: 20px;" id="kpi-duration">--</div>
+          <div class="kpi-sub" id="kpi-d2d-sub">含提前候车/安检与市内接驳预估</div>
+        </div>
+
+        <div class="summary-actions">
+          <button class="btn btn-primary" id="btn-copy-top" type="button">一键复制核对清单</button>
+          <button class="btn btn-sm" id="btn-try-trap" type="button">演示：红眼 × 非24h前台红警</button>
+        </div>
+      </div>
+
+      <div class="status-strip">
+        <div>
+          实时数据采集时间：<strong id="global-fetched-at">--</strong>
+          <span>（点击任意组合实时重算总账与衔接避坑）</span>
+        </div>
+        <div class="provider-pills" id="provider-status-pills"></div>
+      </div>
+    </section>
+
+    <!-- ② 偏好权重滑块与硬过滤开关 -->
+    <section class="controls-card" aria-label="偏好权重与硬过滤条件">
+      <div class="slider-group">
+        <div class="slider-header">
+          <span>大交通排序偏好：更省钱 ↔ 更省时</span>
+          <span class="badge badge-info" id="weight-readout">均衡模式（省钱 50% / 省时 50%）</span>
+        </div>
+        <input id="weight-slider" type="range" min="0" max="100" step="5" value="50" aria-label="更省钱到更省时权重滑块" />
+        <div class="slider-labels">
+          <span>← 极致省钱（低总价优先）</span>
+          <span>均衡权衡</span>
+          <span>极致省时（门到门更快）→</span>
+        </div>
+      </div>
+
+      <div class="toggles-group">
+        <label class="toggle-pill" id="pill-filter-redeye">
+          <input type="checkbox" id="filter-redeye" />
+          <span>过滤红眼 / 极晚落地（≥23:00 或跨夜）</span>
+        </label>
+        <label class="toggle-pill" id="pill-filter-refundable">
+          <input type="checkbox" id="filter-refundable" />
+          <span>仅看免费取消房型</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- ③ & ④ 双栏搭积木：大交通（帕累托图+卡片） × 实时酒店房型 -->
+    <section class="main-grid">
+      <!-- 左栏：大交通 -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">1. 选择去程大交通方案（机票 / 高铁）</h2>
+            <p class="panel-desc">横轴按门到门预估耗时、纵轴按含税+隐性成本总价绘制帕累托前沿；点击散点或卡片切换方案。</p>
+          </div>
+          <span class="badge badge-neutral" id="transport-count-badge">0 个候选</span>
+        </div>
+
+        <div class="chart-box">
+          <svg id="pareto-svg" class="pareto-svg" viewBox="0 0 560 215" role="img" aria-label="大交通帕累托散点图"></svg>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="dot" style="background:#2563eb;width:9px;height:9px;"></span> 航班（圆形）</span>
+            <span class="legend-item"><span style="display:inline-block;width:9px;height:9px;background:#059669;border-radius:2px;"></span> 高铁（方形）</span>
+            <span class="legend-item"><span style="display:inline-block;width:18px;border-top:2px dashed #2563eb;"></span> 帕累托最优前沿</span>
+            <span class="legend-item"><span style="display:inline-block;width:10px;height:10px;border:2px solid #dc2626;border-radius:50%;"></span> 当前已选方案</span>
+          </div>
+        </div>
+
+        <div class="card-list" id="transport-list"></div>
+      </div>
+
+      <!-- 右栏：实时酒店房型 -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">2. 选择实时酒店房型（住 2 晚：05-15 入住 ~ 05-17 退房）</h2>
+            <p class="panel-desc">同屏展示全程含税总价、早餐、窗型/床型/可住人数、免费取消截止点与 24h 前台状态，防止同房不同价失真。</p>
+          </div>
+          <span class="badge badge-neutral" id="hotel-count-badge">0 个房型</span>
+        </div>
+
+        <div class="card-list" id="hotel-list"></div>
+      </div>
+    </section>
+
+    <!-- ⑤ 底部动态决策与行动区：动态避坑预警 + 总账/购票 + ±3天购票时机柱图 -->
+    <section class="bottom-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">3. 动态跨模块避坑预警 &amp; 组合总账</h2>
+            <p class="panel-desc">随上方「大交通 × 酒店房型」勾选组合实时联动校验时间衔接、前台接待、跨夜入住与退改风险。</p>
+          </div>
+          <span class="badge badge-info" id="conflict-count-badge">检测中</span>
+        </div>
+
+        <div class="alert-list" id="conflict-list"></div>
+
+        <div class="ledger-box" style="margin-top: 14px;">
+          <div class="ledger-row">
+            <span id="ledger-transport-label">去程交通含税基础价</span>
+            <strong id="ledger-transport-base">¥0</strong>
+          </div>
+          <div class="ledger-row">
+            <span id="ledger-hidden-label">显性化隐性成本（托运行李 / 远郊夜间打车等）</span>
+            <strong id="ledger-hidden-cost">¥0</strong>
+          </div>
+          <div class="ledger-row">
+            <span id="ledger-hotel-label">2 晚酒店房型全程含税总价</span>
+            <strong id="ledger-hotel-cost">¥0</strong>
+          </div>
+          <div class="ledger-row total">
+            <span>当前组合全程含税总账（CNY）</span>
+            <span id="ledger-total-cost">¥0</span>
+          </div>
+        </div>
+
+        <div class="booking-actions" id="booking-actions"></div>
+
+        <div class="disclaimer-box" id="price-disclaimer"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">4. 前后 ±3 天购票时机低价矩阵</h2>
+            <p class="panel-desc">基于实时日期低价矩阵，量化展示错峰出发价差（点击柱条查看当日价差建议）。</p>
+          </div>
+          <span class="badge badge-ok">fli 实时矩阵</span>
+        </div>
+
+        <div class="date-chart" id="date-chart"></div>
+        <div class="timing-note" id="timing-advice-box"></div>
+
+        <div class="disclaimer-box" style="margin-top: 12px;">
+          <strong>下单顺序与往返衔接建议：</strong>
+          <ul style="margin: 6px 0 0; padding-left: 18px;">
+            <li>先锁机票/高铁票，再锁「不可取消」特惠房；若优先选免费取消房型，可先占房再盯票价波动。</li>
+            <li>本例为周末 2 晚（05-15 入住 ~ 05-17 退房）：如周日返程航班早于 08:00，请提前确认退房与早班机送机衔接；如周日晚班返程，离店当天可免费前台寄存行李。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 被淘汰方案折叠面板 -->
+    <details class="rejected-box" id="rejected-details">
+      <summary>
+        <span>5. 查看被淘汰方案及量化原因（<span id="rejected-count">0</span> 个被帕累托支配或低性价比方案）</span>
+        <span class="badge badge-neutral">点击展开复核 ▾</span>
+      </summary>
+      <div class="rejected-list" id="rejected-list"></div>
+    </details>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    // 契约对齐 TripReportPayload（window.__TRIP_DATA__），此处为离线预览虚拟示例数据
+    window.__TRIP_DATA__ = {
+      schema_version: "1.0",
+      is_demo: true,
+      generated_at: "2026-05-10 14:22:12",
+      fetched_at: "2026-05-10 14:22:05",
+      price_disclaimer: "实时价格免责提示：本页展示为虚拟示例数据；真实运行模式下，机票/火车票/房型报价均附带精确采集时间戳，库存与价格随时波动，最终请以跳转航司官网、12306 或酒店 OTA 下单页锁价为准。",
+      query: {
+        origin: "上海",
+        destination: "成都",
+        trip_type: "roundtrip",
+        depart_date: "2026-05-15",
+        return_date: "2026-05-17",
+        checkin_date: "2026-05-15",
+        checkout_date: "2026-05-17",
+        nights: 2,
+        adults: 1,
+        budget_cny: 3200,
+        luggage_checked_kg: 20
+      },
+      provider_status: [
+        { key: "12306-mcp", label: "12306 MCP", status: "ok", detail: "实时余票 · 14:22:05" },
+        { key: "fli", label: "fli 机票+矩阵", status: "ok", detail: "同城多机场 · 14:22:06" },
+        { key: "swoop", label: "swoop 购票核价", status: "ok", detail: "Top 4 实盘 · 14:22:09" },
+        { key: "rollinggo", label: "RollingGo MCP", status: "ok", detail: "实时房型 · 14:22:08" },
+        { key: "stays", label: "stays 免Key通道", status: "info", detail: "多OTA补充 · 14:22:11" },
+        { key: "transit", label: "门到门路程估算", status: "info", detail: "规则引擎 v1" }
+      ],
+      transport_options: [
+        {
+          id: "tr_mu5415",
+          mode: "flight",
+          mode_label: "直飞",
+          carrier: "东方航空",
+          code: "MU5415",
+          origin_name: "上海虹桥 T2",
+          destination_name: "成都双流 T2",
+          depart_time: "19:10",
+          arrive_time: "22:25",
+          arrive_hour_float: 22.42,
+          crosses_midnight: false,
+          is_redeye: false,
+          ticket_duration_min: 195,
+          door_to_door_min: 310,
+          transit_breakdown: { depart_buffer_min: 80, in_transit_min: 195, arrival_transfer_min: 35 },
+          base_and_tax_cny: 1180,
+          hidden_costs_cny: 0,
+          hidden_cost_breakdown: {},
+          total_price_cny: 1180,
+          price_confidence: "verified_live",
+          price_confidence_label: "实盘核验",
+          source_provider: "fli + swoop（东航官网直连）",
+          fetched_at: "2026-05-10 14:22:09",
+          is_pareto_optimal: true,
+          baggage_note: "含 20kg 免费托运行李",
+          tags: ["帕累托最优", "双流近城", "下班直飞"],
+          booking_links: [
+            { seller_name: "东方航空官网", seller_type: "official", price_cny: 1180, url: "https://www.ceair.com" },
+            { seller_name: "Google Flights 比价页", seller_type: "aggregator", price_cny: 1180, url: "https://www.google.com/travel/flights" }
+          ]
+        },
+        {
+          id: "tr_ca4504",
+          mode: "flight",
+          mode_label: "直飞",
+          carrier: "中国国航",
+          code: "CA4504",
+          origin_name: "上海浦东 T2",
+          destination_name: "成都天府 T2",
+          depart_time: "17:30",
+          arrive_time: "20:55",
+          arrive_hour_float: 20.92,
+          crosses_midnight: false,
+          is_redeye: false,
+          ticket_duration_min: 205,
+          door_to_door_min: 365,
+          transit_breakdown: { depart_buffer_min: 95, in_transit_min: 205, arrival_transfer_min: 65 },
+          base_and_tax_cny: 1050,
+          hidden_costs_cny: 50,
+          hidden_cost_breakdown: { "天府机场快线+市内接驳": 50 },
+          total_price_cny: 1100,
+          price_confidence: "verified_live",
+          price_confidence_label: "实盘核验",
+          source_provider: "fli + swoop（国航官网）",
+          fetched_at: "2026-05-10 14:22:09",
+          is_pareto_optimal: true,
+          baggage_note: "含 20kg 免费托运行李",
+          tags: ["帕累托最优", "落地时间友好"],
+          booking_links: [
+            { seller_name: "中国国航官网", seller_type: "official", price_cny: 1050, url: "https://www.airchina.com.cn" }
+          ]
+        },
+        {
+          id: "tr_3u8962",
+          mode: "flight",
+          mode_label: "晚班直飞",
+          carrier: "四川航空",
+          code: "3U8962",
+          origin_name: "上海浦东 T2",
+          destination_name: "成都双流 T2",
+          depart_time: "20:30",
+          arrive_time: "23:45",
+          arrive_hour_float: 23.75,
+          crosses_midnight: false,
+          is_redeye: true,
+          ticket_duration_min: 195,
+          door_to_door_min: 335,
+          transit_breakdown: { depart_buffer_min: 95, in_transit_min: 195, arrival_transfer_min: 45 },
+          base_and_tax_cny: 940,
+          hidden_costs_cny: 80,
+          hidden_cost_breakdown: { "23:45落地夜间打车进城": 80 },
+          total_price_cny: 1020,
+          price_confidence: "verified_live",
+          price_confidence_label: "实盘核验",
+          source_provider: "fli + swoop（川航官网）",
+          fetched_at: "2026-05-10 14:22:09",
+          is_pareto_optimal: true,
+          baggage_note: "含 20kg 免费托运行李",
+          tags: ["帕累托最优", "晚班落地"],
+          booking_links: [
+            { seller_name: "四川航空官网", seller_type: "official", price_cny: 940, url: "https://www.sichuanair.com" }
+          ]
+        },
+        {
+          id: "tr_9c8887",
+          mode: "flight",
+          mode_label: "红眼廉航",
+          carrier: "春秋航空",
+          code: "9C8887",
+          origin_name: "上海浦东 T2",
+          destination_name: "成都天府 T2",
+          depart_time: "21:45",
+          arrive_time: "01:10+1",
+          arrive_hour_float: 25.17,
+          crosses_midnight: true,
+          is_redeye: true,
+          ticket_duration_min: 205,
+          door_to_door_min: 380,
+          transit_breakdown: { depart_buffer_min: 100, in_transit_min: 205, arrival_transfer_min: 75 },
+          base_and_tax_cny: 680,
+          hidden_costs_cny: 340,
+          hidden_cost_breakdown: { "廉航 20kg 托运行李": 160, "天府远郊凌晨打车": 180 },
+          total_price_cny: 1020,
+          price_confidence: "estimated_tax_included",
+          price_confidence_label: "含税+隐性估算",
+          source_provider: "fli（裸票+规则补齐行李/接驳）",
+          fetched_at: "2026-05-10 14:22:06",
+          is_pareto_optimal: false,
+          baggage_note: "不含免费托运行李（已计入 ¥160）",
+          tags: ["红眼跨夜落地", "裸票低价陷阱"],
+          booking_links: [
+            { seller_name: "Google Flights 深链", seller_type: "aggregator", price_cny: 680, url: "https://www.google.com/travel/flights" }
+          ]
+        },
+        {
+          id: "tr_g1974",
+          mode: "rail",
+          mode_label: "高铁直达",
+          carrier: "国铁集团",
+          code: "G1974",
+          origin_name: "上海虹桥站",
+          destination_name: "成都东站",
+          depart_time: "08:15",
+          arrive_time: "18:53",
+          arrive_hour_float: 18.88,
+          crosses_midnight: false,
+          is_redeye: false,
+          ticket_duration_min: 638,
+          door_to_door_min: 705,
+          transit_breakdown: { depart_buffer_min: 35, in_transit_min: 638, arrival_transfer_min: 32 },
+          base_and_tax_cny: 784,
+          hidden_costs_cny: 0,
+          hidden_cost_breakdown: {},
+          total_price_cny: 784,
+          price_confidence: "verified_live",
+          price_confidence_label: "12306 实时余票",
+          source_provider: "12306-mcp（二等座 余票充足）",
+          fetched_at: "2026-05-10 14:22:05",
+          is_pareto_optimal: true,
+          baggage_note: "免费随身行李 20kg · 准点率高",
+          tags: ["帕累托最优", "最省钱", "准点无延误焦虑"],
+          booking_links: [
+            {
+              seller_name: "12306 官方查票 / 复制车次",
+              seller_type: "official",
+              price_cny: 784,
+              url: "https://kyfw.12306.cn",
+              copy_payload: "2026-05-15 G1974 上海虹桥->成都东 二等座 ¥784"
+            }
+          ]
+        }
+      ],
+      room_rates: [
+        {
+          id: "rm_atour_chunxi",
+          hotel_name: "成都春熙路太古里亚朵 S 酒店",
+          area: "春熙路 / 太古里商圈",
+          rating: 4.9,
+          review_count: 3280,
+          room_name: "几木景观大床房",
+          bed_type: "1.8m 大床",
+          window_type: "有窗（城景）",
+          max_guests: 2,
+          breakfast_included: true,
+          breakfast_label: "含双早",
+          is_refundable: true,
+          free_cancel_before: "05-14 18:00 前免费取消",
+          has_24h_front_desk: true,
+          front_desk_label: "24 小时前台",
+          checkin_cutoff_hour: null,
+          nights: 2,
+          nightly_price_cny: 580,
+          total_price_cny: 1160,
+          price_confidence: "verified_live",
+          source_provider: "RollingGo MCP",
+          fetched_at: "2026-05-10 14:22:08",
+          tags: ["口碑优选", "地铁步行 4 分钟"],
+          booking_links: [
+            { seller_name: "RollingGo 实时预订入口", seller_type: "ota", price_cny: 1160, url: "https://www.rollinggo.ai" }
+          ]
+        },
+        {
+          id: "rm_qiyun_kuanzhai",
+          hotel_name: "宽窄巷子 · 栖云庭院设计民宿",
+          area: "宽窄巷子历史街区",
+          rating: 4.8,
+          review_count: 612,
+          room_name: "庭院静谧大床房",
+          bed_type: "1.8m 大床",
+          window_type: "有窗（庭院景）",
+          max_guests: 2,
+          breakfast_included: false,
+          breakfast_label: "不含早",
+          is_refundable: true,
+          free_cancel_before: "05-13 12:00 前免费取消",
+          has_24h_front_desk: false,
+          front_desk_label: "非 24h 前台（最晚 22:30 办理入住）",
+          checkin_cutoff_hour: 22.5,
+          nights: 2,
+          nightly_price_cny: 440,
+          total_price_cny: 880,
+          price_confidence: "verified_live",
+          source_provider: "RollingGo MCP",
+          fetched_at: "2026-05-10 14:22:08",
+          tags: ["高颜值低价", "需注意入住截单时间"],
+          booking_links: [
+            { seller_name: "RollingGo 实时预订入口", seller_type: "ota", price_cny: 880, url: "https://www.rollinggo.ai" }
+          ]
+        },
+        {
+          id: "rm_ji_taikooli",
+          hotel_name: "成都太古里全季酒店（5.0 版）",
+          area: "太古里 / 东门大桥",
+          rating: 4.8,
+          review_count: 1940,
+          room_name: "零压特惠大床房",
+          bed_type: "1.8m 大床",
+          window_type: "内窗",
+          max_guests: 2,
+          breakfast_included: false,
+          breakfast_label: "不含早",
+          is_refundable: false,
+          free_cancel_before: "不可取消（预订后不可退改）",
+          has_24h_front_desk: true,
+          front_desk_label: "24 小时前台",
+          checkin_cutoff_hour: null,
+          nights: 2,
+          nightly_price_cny: 460,
+          total_price_cny: 920,
+          price_confidence: "verified_live",
+          source_provider: "stays（Google Hotels 多OTA）",
+          fetched_at: "2026-05-10 14:22:11",
+          tags: ["特惠不可退", "高性价比连锁"],
+          booking_links: [
+            { seller_name: "Google Hotels / OTA 比价页", seller_type: "ota", price_cny: 920, url: "https://www.google.com/travel/hotels" }
+          ]
+        },
+        {
+          id: "rm_hampton_shuangliu",
+          hotel_name: "成都双流机场希尔顿欢朋酒店",
+          area: "双流机场商圈（含免费接送机）",
+          rating: 4.7,
+          review_count: 1450,
+          room_name: "舒适双床房",
+          bed_type: "2 × 1.2m 双床",
+          window_type: "有窗",
+          max_guests: 2,
+          breakfast_included: true,
+          breakfast_label: "含双早",
+          is_refundable: true,
+          free_cancel_before: "05-15 18:00 前免费取消",
+          has_24h_front_desk: true,
+          front_desk_label: "24 小时前台 + 免费接机",
+          checkin_cutoff_hour: null,
+          nights: 2,
+          nightly_price_cny: 495,
+          total_price_cny: 990,
+          price_confidence: "verified_live",
+          source_provider: "RollingGo MCP",
+          fetched_at: "2026-05-10 14:22:08",
+          tags: ["晚班机友好", "同行双床"],
+          booking_links: [
+            { seller_name: "RollingGo 实时预订入口", seller_type: "ota", price_cny: 990, url: "https://www.rollinggo.ai" }
+          ]
+        }
+      ],
+      date_price_matrix: [
+        { date: "05-12", weekday: "周二", min_price_cny: 760, is_selected: false },
+        { date: "05-13", weekday: "周三", min_price_cny: 790, is_selected: false },
+        { date: "05-14", weekday: "周四", min_price_cny: 820, is_selected: false },
+        { date: "05-15", weekday: "周五", min_price_cny: 1020, is_selected: true },
+        { date: "05-16", weekday: "周六", min_price_cny: 950, is_selected: false },
+        { date: "05-17", weekday: "周日", min_price_cny: 880, is_selected: false },
+        { date: "05-18", weekday: "周一", min_price_cny: 740, is_selected: false }
+      ],
+      rejected_options: [
+        {
+          id: "rej_1",
+          kind: "大交通（机票中转）",
+          summary: "南航 CZ6411 + CZ3409（武汉中转 · 15:20 → 22:10）",
+          price: "¥1,340",
+          reasons: [
+            "帕累托被支配：比东航直飞 MU5415（¥1,180）贵 ¥160，且门到门总耗时多 3 小时 40 分钟。",
+            "武汉天河机场中转衔接仅 65 分钟，低于国内航班推荐 75 分钟安全冗余。"
+          ]
+        },
+        {
+          id: "rej_2",
+          kind: "大交通（红眼无行李）",
+          summary: "吉祥 HO1293（浦东 T2 → 天府 T2 · 22:30 → 01:55+1）",
+          price: "¥1,190（含隐性）",
+          reasons: [
+            "裸票 ¥850 看似低价，但加计 20kg 行李与天府凌晨打车后实付 ¥1,190，反而比虹桥黄金时段直飞 MU5415 还贵 ¥10。",
+            "凌晨 01:55 落地且距市区 60km+，跨夜入住风险极高。"
+          ]
+        },
+        {
+          id: "rej_3",
+          kind: "酒店房型（同房不同价陷阱）",
+          summary: "春熙路某连锁酒店 · 特惠无窗大床房（2晚含税 ¥890）",
+          price: "¥890",
+          reasons: [
+            "无窗、不含早且不可取消，仅比全季内窗大床房便宜 ¥30，比宽窄巷子有窗可免费取消庭院房反而贵 ¥10。",
+            "综合退改风险与居住体验被其他房型严格支配，已自动折叠。"
+          ]
+        }
+      ]
+    };
+
+    const state = {
+      timeWeight: 50, // 0 = 最省钱, 100 = 最省时
+      filterRedeye: false,
+      filterRefundable: false,
+      selectedTransportId: "tr_mu5415",
+      selectedRoomId: "rm_atour_chunxi",
+      selectedDateIdx: 3
+    };
+
+    function formatDuration(minutes) {
+      const h = Math.floor(minutes / 60);
+      const m = minutes % 60;
+      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    }
+
+    function formatYuan(n) {
+      return "¥" + Number(n).toLocaleString("zh-CN");
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => el.classList.remove("show"), 3200);
+    }
+
+    function getFilteredTransports() {
+      const raw = window.__TRIP_DATA__.transport_options;
+      const list = raw.filter(t => !(state.filterRedeye && t.is_redeye));
+      if (list.length === 0) return [];
+
+      const prices = list.map(t => t.total_price_cny);
+      const times = list.map(t => t.door_to_door_min);
+      const minP = Math.min(...prices), maxP = Math.max(...prices);
+      const minT = Math.min(...times), maxT = Math.max(...times);
+      const wTime = state.timeWeight / 100;
+      const wPrice = 1 - wTime;
+
+      return list.map(t => {
+        const normP = maxP === minP ? 0 : (t.total_price_cny - minP) / (maxP - minP);
+        const normT = maxT === minT ? 0 : (t.door_to_door_min - minT) / (maxT - minT);
+        // Score out of 100 (higher is better)
+        const penalty = wPrice * normP + wTime * normT + (t.crosses_midnight ? 0.08 : 0);
+        const score = Math.max(40, Math.round((1 - Math.min(1, penalty)) * 100));
+        return Object.assign({}, t, { _score: score });
+      }).sort((a, b) => b._score - a._score || a.total_price_cny - b.total_price_cny);
+    }
+
+    function getFilteredRooms() {
+      const raw = window.__TRIP_DATA__.room_rates;
+      return raw.filter(r => !(state.filterRefundable && !r.is_refundable));
+    }
+
+    function computeDynamicConflicts(transport, room) {
+      const alerts = [];
+      if (!transport || !room) return alerts;
+
+      const etaHotelHour = transport.arrive_hour_float + (transport.transit_breakdown.arrival_transfer_min / 60);
+
+      // 1. 高危：晚班/跨夜落地 × 非 24h 前台
+      if (!room.has_24h_front_desk && room.checkin_cutoff_hour !== null && etaHotelHour > room.checkin_cutoff_hour) {
+        const etaStr = transport.crosses_midnight
+          ? `次日凌晨约 ${formatHourFloat(etaHotelHour - 24)}`
+          : `约 ${formatHourFloat(etaHotelHour)}`;
+        alerts.push({
+          severity: "high",
+          title: `高危红灯：晚班落地（${transport.arrive_time}）× 非 24 小时前台冲突`,
+          detail: `所选 ${transport.carrier} ${transport.code} 预计 ${transport.arrive_time} 到达，加上约 ${transport.transit_breakdown.arrival_transfer_min} 分钟接驳，预计 ${etaStr} 才能抵达「${room.hotel_name}」，已超过该酒店最晚办理入住时间（${room.front_desk_label}），存在落地无法入住风险！`,
+          suggestion: "建议：立即切换左侧更早抵达的班次（如 CA4504 / G1974），或将右侧酒店更换为支持 24 小时前台的亚朵 S / 双流希尔顿欢朋；若坚持预订请务必提前致电民宿确认深夜自助入住方式。"
+        });
+      }
+
+      // 2. 高危：跨夜凌晨落地 × 入住日期联动
+      if (transport.crosses_midnight) {
+        alerts.push({
+          severity: "high",
+          title: `高危提醒：跨夜凌晨落地（${transport.arrive_time}），请核对首晚入住日期`,
+          detail: `该航班为周五晚起飞、周六凌晨落地，入住日期为 05-15（周五晚）时，务必在订单备注「次日凌晨到店请保留房间」避免被系统按 No-Show 自动取消；若误订为 05-16 入住，凌晨到达将无法提前办入住。`,
+          suggestion: "建议：下单后第一时间联系酒店前台预付担保留房，并确认是否支持凌晨办理入住。"
+        });
+      }
+
+      // 3. 中危：不可取消特惠房 × 下单顺序提醒
+      if (!room.is_refundable) {
+        alerts.push({
+          severity: "medium",
+          title: "中危提醒：所选房型「不可取消」，请严格遵循先锁交通后锁房",
+          detail: `「${room.hotel_name} · ${room.room_name}」为不可退改特惠房（总价 ${formatYuan(room.total_price_cny)}），若交通票价临时上涨或班次调整，退房将产生全额损失。`,
+          suggestion: "建议：先完成机票/高铁出票确认，再下单此不可取消房型；或开启上方「仅看免费取消房型」开关改选弹性房型。"
+        });
+      }
+
+      // 4. 中危：隐性成本显性化提醒
+      if (transport.hidden_costs_cny > 0) {
+        const items = Object.entries(transport.hidden_cost_breakdown)
+          .map(([k, v]) => `${k} ${formatYuan(v)}`)
+          .join(" + ");
+        alerts.push({
+          severity: "medium",
+          title: `隐性成本提醒：已显性化附加费 ${formatYuan(transport.hidden_costs_cny)}`,
+          detail: `该交通方案票面含税 ${formatYuan(transport.base_and_tax_cny)}，系统已按您的 20kg 托运行李及落地点/时刻自动叠加：${items}，真实交通总成本为 ${formatYuan(transport.total_price_cny)}。`,
+          suggestion: "建议：比价时请务必以含隐性成本的真实总价为准，避免落入裸票低价陷阱。"
+        });
+      }
+
+      // 5. 低危/参考：预算检查
+      const comboTotal = transport.total_price_cny + room.total_price_cny;
+      const budget = window.__TRIP_DATA__.query.budget_cny;
+      if (comboTotal > budget) {
+        alerts.push({
+          severity: "medium",
+          title: `预算超支提示：当前组合超出预算 ${formatYuan(comboTotal - budget)}`,
+          detail: `组合总价 ${formatYuan(comboTotal)}，高于设定预算 ${formatYuan(budget)}。`,
+          suggestion: "建议：向左拖动权重滑块偏向「更省钱」，或查看右侧 ±3 天日期矩阵错峰微调出发日。"
+        });
+      }
+
+      return alerts;
+    }
+
+    function formatHourFloat(hFloat) {
+      const normalized = ((hFloat % 24) + 24) % 24;
+      const hh = Math.floor(normalized);
+      const mm = Math.round((normalized - hh) * 60);
+      return `${String(hh).padStart(2, "0")}:${String(mm === 60 ? 0 : mm).padStart(2, "0")}`;
+    }
+
+    function renderProviders() {
+      const container = document.getElementById("provider-status-pills");
+      document.getElementById("global-fetched-at").textContent = window.__TRIP_DATA__.fetched_at;
+      document.getElementById("price-disclaimer").textContent = window.__TRIP_DATA__.price_disclaimer;
+      container.innerHTML = window.__TRIP_DATA__.provider_status.map(p => {
+        const cls = p.status === "ok" ? "badge-ok" : "badge-info";
+        return `<span class="badge ${cls}" title="${p.detail}"><span class="dot"></span>${p.label}</span>`;
+      }).join("");
+    }
+
+    function renderParetoChart(transports) {
+      const svg = document.getElementById("pareto-svg");
+      if (transports.length === 0) {
+        svg.innerHTML = `<text x="280" y="110" text-anchor="middle" fill="#64748b" font-size="13">当前过滤条件下暂无大交通方案</text>`;
+        return;
+      }
+
+      const W = 560, H = 215;
+      const padL = 58, padR = 26, padT = 22, padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+
+      const allD2d = transports.map(t => t.door_to_door_min);
+      const allPrice = transports.map(t => t.total_price_cny);
+      const minX = Math.max(240, Math.min(...allD2d) - 45);
+      const maxX = Math.max(...allD2d) + 55;
+      const minY = Math.max(600, Math.min(...allPrice) - 80);
+      const maxY = Math.max(...allPrice) + 90;
+
+      const scaleX = x => padL + ((x - minX) / Math.max(1, maxX - minX)) * plotW;
+      const scaleY = y => padT + plotH - ((y - minY) / Math.max(1, maxY - minY)) * plotH;
+
+      let markup = "";
+
+      // Grid lines
+      const yTicks = 4;
+      for (let i = 0; i <= yTicks; i++) {
+        const val = Math.round(minY + (i / yTicks) * (maxY - minY));
+        const y = scaleY(val);
+        markup += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1" />`;
+        markup += `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="11">¥${val}</text>`;
+      }
+
+      const xTicks = 4;
+      for (let i = 0; i <= xTicks; i++) {
+        const val = Math.round(minX + (i / xTicks) * (maxX - minX));
+        const x = scaleX(val);
+        markup += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H - padB}" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3" />`;
+        markup += `<text x="${x}" y="${H - 12}" text-anchor="middle" fill="#64748b" font-size="11">${(val / 60).toFixed(1)}h</text>`;
+      }
+
+      // Axis labels
+      markup += `<text x="${padL + plotW / 2}" y="${H - 1}" text-anchor="middle" fill="#475569" font-size="10.5">门到门预估总耗时（越靠左越快）</text>`;
+
+      // Pareto frontier dashed line
+      const paretoPts = transports
+        .filter(t => t.is_pareto_optimal)
+        .sort((a, b) => a.door_to_door_min - b.door_to_door_min);
+
+      if (paretoPts.length >= 2) {
+        const d = paretoPts.map((p, idx) => `${idx === 0 ? "M" : "L"}${scaleX(p.door_to_door_min).toFixed(1)},${scaleY(p.total_price_cny).toFixed(1)}`).join(" ");
+        markup += `<path d="${d}" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="5,4" opacity="0.75" />`;
+      }
+
+      // Plot points
+      transports.forEach((t, idx) => {
+        const cx = scaleX(t.door_to_door_min);
+        const cy = scaleY(t.total_price_cny);
+        const isSelected = t.id === state.selectedTransportId;
+        const fill = t.mode === "rail" ? "#059669" : (t.is_pareto_optimal ? "#2563eb" : "#94a3b8");
+
+        markup += `<g class="pareto-point" data-id="${t.id}">`;
+        if (isSelected) {
+          markup += `<circle cx="${cx}" cy="${cy}" r="12" fill="rgba(220,38,38,0.12)" stroke="#dc2626" stroke-width="2" />`;
+        }
+        if (t.mode === "rail") {
+          markup += `<rect x="${cx - 6.5}" y="${cy - 6.5}" width="13" height="13" rx="2.5" fill="${fill}" stroke="#ffffff" stroke-width="1.8" />`;
+        } else {
+          markup += `<circle cx="${cx}" cy="${cy}" r="7" fill="${fill}" stroke="#ffffff" stroke-width="1.8" />`;
+        }
+        const labelX = cx > W - 110 ? cx - 10 : cx + 10;
+        const anchor = cx > W - 110 ? "end" : "start";
+        const labelY = idx % 2 === 0 ? cy - 8 : cy + 16;
+        markup += `<text x="${labelX}" y="${labelY}" text-anchor="${anchor}" fill="${isSelected ? "#dc2626" : "#334155"}" font-size="11" font-weight="${isSelected ? "700" : "600"}">${t.code} ${formatYuan(t.total_price_cny)}</text>`;
+        markup += `<title>${t.carrier} ${t.code}｜门到门 ${formatDuration(t.door_to_door_min)}｜真实总价 ${formatYuan(t.total_price_cny)}（点击选中）</title>`;
+        markup += `</g>`;
+      });
+
+      svg.innerHTML = markup;
+      svg.querySelectorAll(".pareto-point").forEach(node => {
+        node.addEventListener("click", () => {
+          state.selectedTransportId = node.getAttribute("data-id");
+          renderAll();
+        });
+      });
+    }
+
+    function renderTransports(transports) {
+      const container = document.getElementById("transport-list");
+      document.getElementById("transport-count-badge").textContent = `${transports.length} 个候选`;
+
+      if (transports.length === 0) {
+        container.innerHTML = `<div class="empty-state">当前硬过滤开关已隐藏全部交通方案，请取消勾选「过滤红眼/极晚落地」。</div>`;
+        return;
+      }
+
+      container.innerHTML = transports.map((t, index) => {
+        const isSelected = t.id === state.selectedTransportId;
+        const hiddenChips = t.hidden_costs_cny > 0
+          ? `<span class="chip chip-hidden">含隐性成本 +${formatYuan(t.hidden_costs_cny)}（${Object.keys(t.hidden_cost_breakdown).join("、")}）</span>`
+          : `<span class="chip">隐性附加费 ¥0</span>`;
+        const tagsHtml = t.tags.map(tag => {
+          const cls = tag.includes("红眼") || tag.includes("陷阱") ? "badge-danger" : (tag.includes("帕累托") ? "badge-info" : "badge-neutral");
+          return `<span class="badge ${cls}">${tag}</span>`;
+        }).join("");
+
+        return `
+          <article class="option-card ${isSelected ? "selected" : ""}" data-transport-id="${t.id}">
+            <div class="card-row-top">
+              <div>
+                <div class="card-main-title">
+                  <span class="rank-badge ${index === 0 ? "top1" : ""}">#${index + 1}</span>
+                  <span>${t.carrier} ${t.code}</span>
+                  <span class="badge ${t.mode === "rail" ? "badge-ok" : "badge-purple"}">${t.mode_label}</span>
+                  ${tagsHtml}
+                </div>
+                <div class="schedule-line">
+                  <span class="time-range">${t.depart_time} → ${t.arrive_time}</span>
+                  <span>${t.origin_name} → ${t.destination_name}</span>
+                </div>
+              </div>
+              <div class="price-block">
+                <div class="price-big">${formatYuan(t.total_price_cny)}</div>
+                <div class="price-sub">票面含税 ${formatYuan(t.base_and_tax_cny)} · 综合分 ${t._score}</div>
+              </div>
+            </div>
+
+            <div class="duration-chips">
+              <span class="chip">票面耗时 ${formatDuration(t.ticket_duration_min)}</span>
+              <span class="chip chip-d2d">门到门预估 ${formatDuration(t.door_to_door_min)}（候车/安检 ${t.transit_breakdown.depart_buffer_min}m + 接驳 ${t.transit_breakdown.arrival_transfer_min}m）</span>
+              ${hiddenChips}
+            </div>
+
+            <div class="card-footer">
+              <span>${t.baggage_note} · <strong style="color:#334155;">${t.price_confidence_label}</strong></span>
+              <span>来源：${t.source_provider} · 采集于 ${t.fetched_at.slice(11)}</span>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      container.querySelectorAll("[data-transport-id]").forEach(card => {
+        card.addEventListener("click", () => {
+          state.selectedTransportId = card.getAttribute("data-transport-id");
+          renderAll();
+        });
+      });
+    }
+
+    function renderHotels(rooms) {
+      const container = document.getElementById("hotel-list");
+      document.getElementById("hotel-count-badge").textContent = `${rooms.length} 个房型`;
+
+      if (rooms.length === 0) {
+        container.innerHTML = `<div class="empty-state">当前开关下无可选房型，请调整「仅看免费取消房型」筛选条件。</div>`;
+        return;
+      }
+
+      container.innerHTML = rooms.map(r => {
+        const isSelected = r.id === state.selectedRoomId;
+        const cancelBadge = r.is_refundable
+          ? `<span class="badge badge-ok">${r.free_cancel_before}</span>`
+          : `<span class="badge badge-danger">${r.free_cancel_before}</span>`;
+        const deskBadge = r.has_24h_front_desk
+          ? `<span class="badge badge-info">${r.front_desk_label}</span>`
+          : `<span class="badge badge-warn">${r.front_desk_label}</span>`;
+
+        return `
+          <article class="option-card ${isSelected ? "selected" : ""}" data-room-id="${r.id}">
+            <div class="card-row-top">
+              <div>
+                <div class="card-main-title">
+                  <span>${r.hotel_name}</span>
+                </div>
+                <div class="route-sub" style="margin-top:2px;">
+                  <strong>${r.room_name}</strong> · ${r.area} · ⭐ ${r.rating}（${r.review_count} 条点评）
+                </div>
+              </div>
+              <div class="price-block">
+                <div class="price-big">${formatYuan(r.total_price_cny)}</div>
+                <div class="price-sub">${r.nights} 晚全程含税 · 约 ${formatYuan(r.nightly_price_cny)}/晚</div>
+              </div>
+            </div>
+
+            <div class="card-meta-grid">
+              <span class="chip">${r.breakfast_included ? "🍳 " : "🚫 "}${r.breakfast_label}</span>
+              <span class="chip">🪟 ${r.window_type}</span>
+              <span class="chip">🛏 ${r.bed_type}</span>
+              <span class="chip">👤 最多 ${r.max_guests} 人</span>
+            </div>
+
+            <div class="card-meta-grid" style="margin-top:6px;">
+              ${cancelBadge}
+              ${deskBadge}
+            </div>
+
+            <div class="card-footer">
+              <span>实时含税总价（CNY 实盘核验）</span>
+              <span>来源：${r.source_provider} · 采集于 ${r.fetched_at.slice(11)}</span>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      container.querySelectorAll("[data-room-id]").forEach(card => {
+        card.addEventListener("click", () => {
+          state.selectedRoomId = card.getAttribute("data-room-id");
+          renderAll();
+        });
+      });
+    }
+
+    function renderSummaryAndDecision(transport, room) {
+      const budget = window.__TRIP_DATA__.query.budget_cny;
+
+      if (!transport || !room) {
+        document.getElementById("summary-selection-line").textContent = "请在下方至少保留一个大交通方案与一个酒店房型。";
+        document.getElementById("kpi-total-price").textContent = "--";
+        document.getElementById("kpi-duration").textContent = "--";
+        document.getElementById("conflict-list").innerHTML = `<div class="empty-state">等待选择完整组合</div>`;
+        return;
+      }
+
+      const comboTotal = transport.total_price_cny + room.total_price_cny;
+      const diff = budget - comboTotal;
+      const over = diff < 0;
+
+      document.getElementById("summary-selection-line").innerHTML =
+        `已选：<strong>${transport.carrier} ${transport.code}</strong>（${transport.depart_time}→${transport.arrive_time}） + <strong>${room.hotel_name} · ${room.room_name}</strong>`;
+
+      const kpiTotal = document.getElementById("kpi-total-price");
+      kpiTotal.textContent = formatYuan(comboTotal);
+      kpiTotal.className = "kpi-value " + (over ? "over-budget" : "in-budget");
+
+      const budgetBadge = document.getElementById("budget-badge");
+      budgetBadge.className = "badge " + (over ? "badge-danger" : "badge-ok");
+      budgetBadge.textContent = over ? `超预算 ${formatYuan(-diff)}` : `预算内结余 ${formatYuan(diff)}`;
+
+      document.getElementById("kpi-price-sub").textContent =
+        `交通 ${formatYuan(transport.total_price_cny)}（含隐性 ${formatYuan(transport.hidden_costs_cny)}）+ 2晚酒店 ${formatYuan(room.total_price_cny)}｜预算上限 ${formatYuan(budget)}`;
+
+      document.getElementById("kpi-mode-badge").textContent = transport.mode_label;
+      document.getElementById("kpi-duration").textContent =
+        `票面 ${formatDuration(transport.ticket_duration_min)} / 门到门 ${formatDuration(transport.door_to_door_min)}`;
+      document.getElementById("kpi-d2d-sub").textContent =
+        `拆解：出发冗余 ${transport.transit_breakdown.depart_buffer_min}m + 在途 ${transport.transit_breakdown.in_transit_min}m + 到达接驳 ${transport.transit_breakdown.arrival_transfer_min}m`;
+
+      // Ledger
+      document.getElementById("ledger-transport-label").textContent = `去程交通（${transport.carrier} ${transport.code} 票面+税费）`;
+      document.getElementById("ledger-transport-base").textContent = formatYuan(transport.base_and_tax_cny);
+      document.getElementById("ledger-hidden-label").textContent = transport.hidden_costs_cny > 0
+        ? `显性化隐性成本（${Object.keys(transport.hidden_cost_breakdown).join(" + ")}）`
+        : "显性化隐性成本（无额外托运/夜间打车）";
+      document.getElementById("ledger-hidden-cost").textContent = formatYuan(transport.hidden_costs_cny);
+      document.getElementById("ledger-hotel-label").textContent = `2 晚酒店（${room.hotel_name} · ${room.room_name}）`;
+      document.getElementById("ledger-hotel-cost").textContent = formatYuan(room.total_price_cny);
+      document.getElementById("ledger-total-cost").textContent = formatYuan(comboTotal);
+
+      // Conflicts
+      const alerts = computeDynamicConflicts(transport, room);
+      const highCount = alerts.filter(a => a.severity === "high").length;
+      const badge = document.getElementById("conflict-count-badge");
+      if (highCount > 0) {
+        badge.className = "badge badge-danger";
+        badge.textContent = `${highCount} 项高危冲突预警`;
+      } else if (alerts.length > 0) {
+        badge.className = "badge badge-warn";
+        badge.textContent = `${alerts.length} 项注意事项`;
+      } else {
+        badge.className = "badge badge-ok";
+        badge.textContent = "衔接顺畅 · 无冲突";
+      }
+
+      const alertContainer = document.getElementById("conflict-list");
+      if (alerts.length === 0) {
+        alertContainer.innerHTML = `
+          <div class="alert-card alert-ok">
+            <div class="alert-title">✅ 当前「交通 × 酒店」组合衔接顺畅，未触发高/中危避坑预警</div>
+            <div>到达时间、24 小时前台接待、免费取消政策及总预算均处于安全区间，可直接按链接核对余票下单。</div>
+          </div>
+        `;
+      } else {
+        alertContainer.innerHTML = alerts.map(a => {
+          const cls = a.severity === "high" ? "alert-high" : (a.severity === "medium" ? "alert-medium" : "alert-low");
+          const icon = a.severity === "high" ? "🚨" : "⚠️";
+          return `
+            <div class="alert-card ${cls}">
+              <div class="alert-title">${icon} ${a.title}</div>
+              <div>${a.detail}</div>
+              <div class="alert-suggestion"><strong>${a.suggestion}</strong></div>
+            </div>
+          `;
+        }).join("");
+      }
+
+      // Booking buttons
+      const actionsEl = document.getElementById("booking-actions");
+      const tLink = transport.booking_links[0];
+      const hLink = room.booking_links[0];
+      actionsEl.innerHTML = `
+        <button class="btn btn-primary" type="button" id="btn-book-transport">
+          ${transport.mode === "rail" ? "🚄 复制 12306 车次 / 前往购票" : `✈️ 前往 ${tLink.seller_name}（${formatYuan(tLink.price_cny)}）`}
+        </button>
+        <button class="btn" type="button" id="btn-book-hotel">
+          🏨 前往 ${hLink.seller_name}（${formatYuan(hLink.price_cny)}）
+        </button>
+        <button class="btn" type="button" id="btn-copy-bottom">📋 一键复制完整核对清单</button>
+      `;
+
+      document.getElementById("btn-book-transport").addEventListener("click", () => {
+        if (tLink.copy_payload) {
+          copyText(tLink.copy_payload, `已复制 12306 车次信息：${tLink.copy_payload}（示例模式未打开外部下单页）`);
+        } else {
+          showToast(`示例提示：真实报告中将直接跳转「${tLink.seller_name}」官方/OTA 下单页（本工具不代收款、不自动下单）。`);
+        }
+      });
+
+      document.getElementById("btn-book-hotel").addEventListener("click", () => {
+        showToast(`示例提示：真实报告中将直接跳转「${hLink.seller_name}」核对「${room.room_name}」实时房态与取消政策。`);
+      });
+
+      document.getElementById("btn-copy-bottom").addEventListener("click", () => copyChecklist(transport, room, alerts));
+    }
+
+    function renderDateMatrix() {
+      const matrix = window.__TRIP_DATA__.date_price_matrix;
+      const maxP = Math.max(...matrix.map(d => d.min_price_cny));
+      const minP = Math.min(...matrix.map(d => d.min_price_cny));
+      const selectedDay = matrix.find(d => d.is_selected) || matrix[3];
+
+      const chartEl = document.getElementById("date-chart");
+      chartEl.innerHTML = matrix.map((d, idx) => {
+        const pct = Math.max(24, Math.round((d.min_price_cny / maxP) * 100));
+        const isCheapest = d.min_price_cny === minP;
+        const isCurrent = idx === state.selectedDateIdx;
+        return `
+          <div class="date-col ${d.is_selected ? "selected" : ""} ${isCheapest ? "cheapest" : ""}" data-date-idx="${idx}" title="${d.date}（${d.weekday}）最低含税 ${formatYuan(d.min_price_cny)}">
+            <div class="date-price">${formatYuan(d.min_price_cny)}</div>
+            <div class="date-bar" style="height:${pct}%;${isCurrent ? "outline:2px solid #0f172a;outline-offset:2px;" : ""}"></div>
+            <div class="date-label">${d.date}<br/>${d.weekday}${d.is_selected ? "·已选" : (isCheapest ? "·最低" : "")}</div>
+          </div>
+        `;
+      }).join("");
+
+      const active = matrix[state.selectedDateIdx] || selectedDay;
+      const diffVsSelected = active.min_price_cny - selectedDay.min_price_cny;
+      const pctDiff = Math.round((Math.abs(diffVsSelected) / selectedDay.min_price_cny) * 100);
+      const box = document.getElementById("timing-advice-box");
+
+      if (active.is_selected) {
+        const thu = matrix[2];
+        const saveThu = selectedDay.min_price_cny - thu.min_price_cny;
+        const savePct = Math.round((saveThu / selectedDay.min_price_cny) * 100);
+        box.innerHTML = `<strong>量化购票时机建议：</strong>当前所选周五（05-15）为周末出发高峰，窗口最低价 ¥${selectedDay.min_price_cny}；若可提前 1 天于周四（05-14）晚出发，最低价仅 <strong>${formatYuan(thu.min_price_cny)}</strong>（立省 <strong>${formatYuan(saveThu)} / -${savePct}%</strong>）；窗口最低点在周一 05-18（${formatYuan(minP)}）。`;
+      } else if (diffVsSelected < 0) {
+        box.innerHTML = `<strong>错峰对比（${active.date} ${active.weekday}）：</strong>当日最低价 ${formatYuan(active.min_price_cny)}，比您所选 05-15 周五便宜 <strong>${formatYuan(-diffVsSelected)}（-${pctDiff}%）</strong>，适合作为备选错峰日期。`;
+      } else {
+        box.innerHTML = `<strong>错峰对比（${active.date} ${active.weekday}）：</strong>当日最低价 ${formatYuan(active.min_price_cny)}，与所选日期持平或略高 ${formatYuan(diffVsSelected)}。`;
+      }
+
+      chartEl.querySelectorAll("[data-date-idx]").forEach(col => {
+        col.addEventListener("click", () => {
+          state.selectedDateIdx = Number(col.getAttribute("data-date-idx"));
+          renderDateMatrix();
+        });
+      });
+    }
+
+    function renderRejected() {
+      const list = window.__TRIP_DATA__.rejected_options;
+      document.getElementById("rejected-count").textContent = String(list.length);
+      document.getElementById("rejected-list").innerHTML = list.map(item => `
+        <div class="rejected-item">
+          <h4>
+            <span>${item.summary}</span>
+            <span class="badge badge-neutral">${item.price}</span>
+          </h4>
+          <div style="font-size:11.5px;color:#64748b;margin-bottom:5px;">分类：${item.kind}</div>
+          <ul>${item.reasons.map(r => `<li>${r}</li>`).join("")}</ul>
+        </div>
+      `).join("");
+    }
+
+    function copyText(text, successMsg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => fallbackCopy(text, successMsg));
+      } else {
+        fallbackCopy(text, successMsg);
+      }
+    }
+
+    function fallbackCopy(text, successMsg) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        showToast(successMsg);
+      } catch (e) {
+        showToast("当前浏览器限制剪贴板访问，请手动复制。");
+      }
+      document.body.removeChild(ta);
+    }
+
+    function copyChecklist(transport, room, alerts) {
+      if (!transport || !room) {
+        showToast("请先选择一个大交通方案和一个酒店房型。");
+        return;
+      }
+      const total = transport.total_price_cny + room.total_price_cny;
+      const alertLines = alerts.length > 0
+        ? alerts.map(a => `  - [${a.severity === "high" ? "高危" : "注意"}] ${a.title}`).join("\n")
+        : "  - 衔接顺畅，未检测到高/中危冲突";
+      const text = [
+        "【trip-copilot 出行核对清单（示例）】",
+        "路线：上海 → 成都｜日期：2026-05-15 ~ 05-17（住 2 晚）",
+        `大交通：${transport.carrier} ${transport.code}（${transport.depart_time}→${transport.arrive_time}，${transport.origin_name}→${transport.destination_name}）`,
+        `  耗时：票面 ${formatDuration(transport.ticket_duration_min)} / 门到门预估 ${formatDuration(transport.door_to_door_min)}`,
+        `  费用：票面含税 ${formatYuan(transport.base_and_tax_cny)} + 隐性成本 ${formatYuan(transport.hidden_costs_cny)} = ${formatYuan(transport.total_price_cny)}`,
+        `酒店房型：${room.hotel_name} · ${room.room_name}（${room.breakfast_label} · ${room.window_type} · ${room.bed_type} · 最多${room.max_guests}人）`,
+        `  政策：${room.free_cancel_before}｜${room.front_desk_label}`,
+        `  房费：${room.nights} 晚全程含税 ${formatYuan(room.total_price_cny)}`,
+        `组合总账：${formatYuan(total)}（预算 ¥3,200）`,
+        "避坑与提醒：",
+        alertLines,
+        `数据采集时间：${window.__TRIP_DATA__.fetched_at}（最终价格以官方/OTA 下单页为准）`
+      ].join("\n");
+      copyText(text, "已复制完整出行核对清单到剪贴板，可直接发给同行人核对！");
+    }
+
+    function updateWeightLabel() {
+      const wTime = state.timeWeight;
+      const wPrice = 100 - wTime;
+      const modeText = wPrice >= 70 ? "省钱优先" : (wTime >= 70 ? "省时优先" : "均衡模式");
+      document.getElementById("weight-readout").textContent = `${modeText}（省钱 ${wPrice}% / 省时 ${wTime}%）`;
+    }
+
+    function renderAll() {
+      updateWeightLabel();
+      const transports = getFilteredTransports();
+      const rooms = getFilteredRooms();
+
+      // Ensure selected IDs remain valid under active filters
+      if (transports.length > 0 && !transports.some(t => t.id === state.selectedTransportId)) {
+        state.selectedTransportId = transports[0].id;
+      }
+      if (rooms.length > 0 && !rooms.some(r => r.id === state.selectedRoomId)) {
+        state.selectedRoomId = rooms[0].id;
+      }
+
+      const selectedTransport = transports.find(t => t.id === state.selectedTransportId) || null;
+      const selectedRoom = rooms.find(r => r.id === state.selectedRoomId) || null;
+
+      renderParetoChart(transports);
+      renderTransports(transports);
+      renderHotels(rooms);
+      renderSummaryAndDecision(selectedTransport, selectedRoom);
+    }
+
+    function bindEvents() {
+      const slider = document.getElementById("weight-slider");
+      slider.addEventListener("input", e => {
+        state.timeWeight = Number(e.target.value);
+        renderAll();
+      });
+
+      const redEyeCb = document.getElementById("filter-redeye");
+      redEyeCb.addEventListener("change", e => {
+        state.filterRedeye = e.target.checked;
+        document.getElementById("pill-filter-redeye").classList.toggle("active", state.filterRedeye);
+        renderAll();
+      });
+
+      const refundCb = document.getElementById("filter-refundable");
+      refundCb.addEventListener("change", e => {
+        state.filterRefundable = e.target.checked;
+        document.getElementById("pill-filter-refundable").classList.toggle("active", state.filterRefundable);
+        renderAll();
+      });
+
+      document.getElementById("btn-copy-top").addEventListener("click", () => {
+        const transports = getFilteredTransports();
+        const rooms = getFilteredRooms();
+        const t = transports.find(x => x.id === state.selectedTransportId);
+        const r = rooms.find(x => x.id === state.selectedRoomId);
+        copyChecklist(t, r, computeDynamicConflicts(t, r));
+      });
+
+      document.getElementById("btn-try-trap").addEventListener("click", () => {
+        state.filterRedeye = false;
+        document.getElementById("filter-redeye").checked = false;
+        document.getElementById("pill-filter-redeye").classList.remove("active");
+        state.selectedTransportId = "tr_9c8887";
+        state.selectedRoomId = "rm_qiyun_kuanzhai";
+        renderAll();
+        document.getElementById("conflict-list").scrollIntoView({ behavior: "smooth", block: "center" });
+        showToast("已切换为「春秋 9C8887 凌晨 01:10+1 落地 × 栖云民宿非 24h 前台」，请看底部高危红灯预警！");
+      });
+    }
+
+    renderProviders();
+    renderDateMatrix();
+    renderRejected();
+    bindEvents();
+    renderAll();
+  </script>
+</body>
+</html>
