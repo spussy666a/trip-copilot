@@ -227,6 +227,24 @@ async def run(snapshot, enabled=ALL, offline=False, root=Path("cache")):
     return await collect(snapshot, enabled=enabled, cache_dir=root, offline=offline)
 
 
+async def test_selected_capability_only(snapshot, monkeypatch):
+    calls = install_replays(monkeypatch)
+    result = await run(snapshot, {"tuniu.flight"})
+    assert result.transports and not result.stays
+    assert len(calls) == 4
+    assert {name for name, _ in calls} == {"searchLowestPriceFlight", "multiCabinDetails"}
+    assert all(name.startswith("tuniu.flight.") for name in result.provider_status)
+    calls.clear()
+    result = await run(snapshot, {"tuniu.hotel"})
+    assert result.stays and not result.transports
+    # The four prior flight calls leave one shared slot, even after switching channels.
+    assert [name for name, _ in calls] == ["tuniuHotelSearch"]
+    assert result.provider_status["tuniu.hotel.detail"].status == "limited"
+    with pytest.raises(ValueError):
+        await run(snapshot, {"tuniu.order"})
+    assert len(calls) == 1
+
+
 async def test_unconfigured(snapshot):
     result = await run(snapshot)
     assert not result.stays and not result.transports

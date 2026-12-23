@@ -140,6 +140,7 @@ class Runner:
         self, provider: str, query: TripQuery, cache: Cache, offline: bool, call, started: float
     ):
         self.provider = provider
+        self.allowed: set[str] | None = None
         self.query = query
         self.cache = cache
         self.offline = offline
@@ -183,6 +184,8 @@ class Runner:
     async def request(
         self, name, tool, args, parse, *, detail=False, hotel=False, context=None
     ) -> Page | None:
+        if self.allowed is not None and name.partition(".")[0] not in self.allowed:
+            return None
         key = digest(self.query_key, name, tool, args, context)
         label = self.provider + "." + name
         cached = self.cache.read(key)

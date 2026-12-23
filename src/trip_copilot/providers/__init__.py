@@ -9,6 +9,7 @@ from time import monotonic
 import httpx
 
 from ..cache import Cache
+from ..config import channels
 from ..models import ProviderStatus, Snapshot
 from ..resolver import merge
 from . import fliggy, rollinggo_mcp, tuniu
@@ -18,7 +19,7 @@ from .mcp import Client
 ADAPTERS = {"fliggy": fliggy, "tuniu": tuniu, "rollinggo": rollinggo_mcp}
 
 
-async def _run(provider, snapshot, cache, offline, start):
+async def _run(provider, snapshot, cache, offline, start, allowed):
     async with AsyncExitStack() as stack:
         call = None
         if not offline:
@@ -34,6 +35,7 @@ async def _run(provider, snapshot, cache, offline, start):
                     )
                     call = Client(http, provider, key).call
         runner = Runner(provider, snapshot.query, cache, offline, call, start)
+        runner.allowed = allowed
         await ADAPTERS[provider].collect(runner)
         return runner
 
@@ -41,16 +43,18 @@ async def _run(provider, snapshot, cache, offline, start):
 async def collect(
     snapshot: Snapshot, *, enabled: set[str], offline: bool, cache_dir: Path
 ) -> Snapshot:
-    if enabled - ADAPTERS.keys() or (enabled and snapshot.demo):
+    selected = channels(enabled)
+    if selected.keys() - ADAPTERS.keys() or (enabled and snapshot.demo):
         raise ValueError("未允许的查询")
     start = monotonic()
     out = snapshot.model_copy(deep=True)
-    names = [p for p in ADAPTERS if p in enabled]
+    names = [p for p in ADAPTERS if p in selected]
     if not names:
         return out
     with Cache(cache_dir).batch(offline=offline) as cache:
         results = await asyncio.gather(
-            *(_run(p, snapshot, cache, offline, start) for p in names), return_exceptions=True
+            *(_run(p, snapshot, cache, offline, start, selected[p]) for p in names),
+            return_exceptions=True,
         )
     for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
