@@ -20,6 +20,11 @@ def point(identifier, cost, duration, group="complete", risk=False):
     )
 
 
+def test_numerically_tied_scores_use_lower_cost():
+    choices = [point("a", 100, 20), point("b", 200, 10), point("c", 400, 0)]
+    assert rank_combinations(choices, 0.4)[0].id == "a"
+
+
 def test_frontier_duplicates_equal_duration_and_equal_price():
     choices = [
         point("a", 300, 5),

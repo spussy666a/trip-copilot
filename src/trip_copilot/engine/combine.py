@@ -138,10 +138,22 @@ class _Builder:
             leg = journey(
                 self.query, t, start and start.minutes, end and end.minutes, self.stays.get(stay)
             )
-            if not self.snapshot.demo:
-                for transfer in (start, end):
-                    if transfer and transfer.observed_at and transfer.observed_at > self.now:
-                        leg.risk.verify(SLOTS[transfer.slot] + "采集时间在未来")
+            for transfer in (start, end):
+                if transfer is None:
+                    continue
+                status = self.snapshot.provider_status.get(transfer.source)
+                if status and status.status not in ("ok", "cached"):
+                    leg.risk.verify(SLOTS[transfer.slot] + "来源异常 · " + status.status)
+                if (
+                    not self.snapshot.demo
+                    and transfer.observed_at
+                    and transfer.observed_at > self.now
+                ):
+                    leg.risk.verify(SLOTS[transfer.slot] + "采集时间在未来")
+            if not self.snapshot.demo and leg.start_at:
+                leg.risk.expires_at = leg.start_at
+                if leg.start_at <= self.now:
+                    leg.risk.verify(DIRECTION[t.direction] + "建议动身时间已过")
             self.routes[key] = Route(leg, {start_slot: a, end_slot: b})
         return self.routes[key]
 
@@ -180,6 +192,9 @@ class _Builder:
             leaves = back.start_at or self.transports[back_id].depart_at
             if arrived >= leaves:
                 risk.excluded.append("去程抵达与返程出发时间冲突")
+            earliest = self.stays[stay_id].earliest if stay_id else None
+            if earliest and earliest >= leaves:
+                risk.excluded.append("最早入住时间不早于返程动身时间")
         known = estimates = 0
         has_estimates = False
         for charge in charges:

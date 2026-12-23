@@ -63,6 +63,8 @@ def check_sale(snapshot: Snapshot, item: Product, now: datetime) -> Risk:
         if item.confirmed is not True:
             risk.verify("住宿订单需酒店确认" if item.confirmed is False else "住宿确认方式未知")
     if isinstance(item, Bundle):
+        if item.stay_id and item.stay_confirmed is not True:
+            risk.verify("套餐住宿尚未确认")
         if len(item.includes_transfers) != len(set(item.includes_transfers)):
             risk.excluded.append(f"{label}接驳覆盖重复")
         for difference in item.differences:
@@ -98,6 +100,8 @@ def check_room(query: TripQuery, stay: StayOffer, now: datetime, *, package: boo
     risk = Risk()
     if not stay.room or not stay.plan:
         risk.verify("具体房型或价计划不明")
+    if stay.earliest and stay.earliest.astimezone(CN).date() > query.checkout:
+        risk.excluded.append("最早入住时间已超过退房日期")
     if (stay.checkin and stay.checkin != query.checkin) or (
         stay.checkout and stay.checkout != query.checkout
     ):

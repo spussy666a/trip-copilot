@@ -203,6 +203,7 @@ class Bundle(Record):
     out_id: Key
     back_id: Key
     stay_id: Key | None = None  # package if present, round-trip ticket otherwise
+    stay_confirmed: bool | None = None  # evidence from the package seller
     includes_transfers: list[Slot] = []
     differences: list[str] = []
 

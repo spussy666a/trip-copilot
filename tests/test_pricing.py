@@ -158,7 +158,11 @@ def add_bundle(sample, *, package=True):
         }
     )
     bundle = Bundle(
-        quote=quote, out_id="out1", back_id="back1", stay_id="stay1" if package else None
+        quote=quote,
+        out_id="out1",
+        back_id="back1",
+        stay_id="stay1" if package else None,
+        stay_confirmed=True if package else None,
     )
     sample.bundles.append(bundle)
     return bundle

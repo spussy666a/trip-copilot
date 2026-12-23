@@ -27,7 +27,7 @@ def rank_combinations(candidates: list[Combination], weight: float) -> list[Comb
         cost = (c.total_fen - low) / price_range
         elapsed = (duration - fast) / duration_range
         return (
-            (1 - weight) * cost + weight * elapsed,
+            round((1 - weight) * cost + weight * elapsed, 12),
             len(c.warnings),
             c.total_fen,
             duration,

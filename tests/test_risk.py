@@ -20,6 +20,30 @@ def choice(sample):
     return build_report(sample, NOW).combinations[0]
 
 
+def test_transfer_source_and_leave_time(sample):
+    sample.transfers[0].source = "failed"
+    sample.provider_status["failed"] = ProviderStatus(status="expired")
+    assert choice(sample).group == "pending"
+    sample.provider_status.clear()
+    sample.demo = False
+    now = datetime(2027, 1, 8, 18, 0, tzinfo=CN)
+    for item in [*sample.transports, *sample.stays]:
+        item.quote.observed_at = now
+    c = build_report(sample, now).combinations[0]
+    assert c.group == "pending" and "建议动身时间" in " ".join(c.warnings)
+    assert c.expires_at < now
+
+
+def test_impossible_checkin_and_pending_package():
+    s = read_snapshot(Path("examples/weekend.json"), {}, True)
+    s.bundles[1].stay_confirmed = False
+    package = next(c for c in build_report(s, NOW).combinations if c.bundle_id == "package")
+    assert "套餐住宿尚未确认" in " ".join(package.warnings)
+    s.stays[0].earliest = datetime(2027, 1, 10, 18, 0, tzinfo=CN)
+    c = next(c for c in build_report(s, NOW).combinations if c.id == "out1|back1|stay1|")
+    assert any("最早入住" in x for x in c.excluded)
+
+
 def test_door_to_door_by_direction_local_time_and_mode(sample):
     out, back = sample.transports
     out.depart_at = out.depart_at.astimezone(UTC)
