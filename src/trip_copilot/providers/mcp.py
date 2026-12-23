@@ -1,0 +1,160 @@
+"""Minimal Streamable HTTP client for two fixed, read-only tool sets."""
+
+import json
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+
+import httpx
+
+from ..models import CN
+
+SERVICES = {
+    "tuniu": {
+        "searchLowestPriceFlight": "flight",
+        "multiCabinDetails": "flight",
+        "searchLowestPriceTrain": "train",
+        "tuniuHotelSearch": "hotel",
+        "tuniuHotelDetail": "hotel",
+    },
+    "rollinggo": {"searchHotels": "hotel", "getHotelDetail": "hotel"},
+}
+VERSION = "2025-06-18"
+
+
+class Limited(Exception):
+    def __init__(self, retry_after: str = "", *, until=None):
+        self.local = until is not None
+        if self.local:
+            self.retry_at = until
+            return
+        now = datetime.now(CN)
+        try:
+            if retry_after.isdigit():
+                self.retry_at = now + timedelta(seconds=int(retry_after))
+            else:
+                self.retry_at = parsedate_to_datetime(retry_after).astimezone(CN)
+        except (TypeError, ValueError, OverflowError):
+            self.retry_at = now + timedelta(minutes=1)
+        self.retry_at = max(now + timedelta(seconds=1), self.retry_at)
+
+
+def check_error(data):
+    msg = str(data).lower()
+    if (
+        any(
+            x in msg
+            for x in (
+                "限流",
+                "频繁",
+                "超过调用限制",
+                "rate limit",
+                "too many requests",
+                "quota exceeded",
+            )
+        )
+        or str(data.get("code")) == "429"
+    ):
+        raise Limited()
+    if any(x in msg for x in ("unauthorized", "鉴权", "认证失败")) or str(data.get("code")) in (
+        "401",
+        "403",
+    ):
+        raise PermissionError
+    raise RuntimeError("供应商拒绝查询")
+
+
+async def _message(response: httpx.Response, request_id: int):
+    if response.headers.get("content-type", "").startswith("text/event-stream"):
+        lines = []
+        async for line in response.aiter_lines():
+            if line.startswith("data:"):
+                lines.append(line[5:].lstrip())
+            if not line and lines:
+                data = json.loads("\n".join(lines))
+                if data.get("id") == request_id:
+                    return data
+                lines.clear()
+        raise ValueError("缺少 MCP 事件")
+    return json.loads(await response.aread())
+
+
+class Client:
+    def __init__(self, http: httpx.AsyncClient, provider: str, credential: str):
+        self.http = http
+        self.provider = provider
+        self.headers = {"Accept": "application/json, text/event-stream"}
+        self.headers["Authorization"] = "Bearer " + credential
+        self.sessions = {}
+        self.sequence = 0
+
+    async def _post(self, url, headers, method, params):
+        body = {"jsonrpc": "2.0", "method": method, "params": params}
+        notify = method == "notifications/initialized"
+        if not notify:
+            self.sequence += 1
+            body["id"] = self.sequence
+        async with self.http.stream(
+            "POST", url, headers=headers, json=body, follow_redirects=False
+        ) as response:
+            if response.status_code == 429:
+                raise Limited(response.headers.get("Retry-After", ""))
+            if response.status_code in (401, 403):
+                raise PermissionError
+            response.raise_for_status()
+            if method == "initialize" and "mcp-session-id" in response.headers:
+                headers["Mcp-Session-Id"] = response.headers["mcp-session-id"]
+            if notify:
+                return
+            data = await _message(response, body["id"])
+            if data.get("jsonrpc") != "2.0" or data.get("id") != body["id"]:
+                raise ValueError("MCP 请求不匹配")
+            if "error" in data:
+                check_error(data["error"])
+            return data["result"]
+
+    async def call(self, tool: str, args: dict) -> dict:
+        if tool not in SERVICES.get(self.provider, {}):
+            raise ValueError("未允许的 MCP 查询")
+        service = SERVICES[self.provider][tool]
+        if self.provider == "tuniu":
+            url = f"https://openapi.tuniu.cn/hybrid/mcp/{service}"
+        else:
+            url = "https://mcp.rollinggo.cn/mcp"
+        if service not in self.sessions:
+            headers = self.headers.copy()
+            result = await self._post(
+                url,
+                headers,
+                "initialize",
+                {
+                    "protocolVersion": VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "trip-copilot", "version": "0.1.0"},
+                },
+            )
+            version = result["protocolVersion"]
+            if version not in ("2025-03-26", VERSION, "2025-11-25"):
+                raise ValueError("不支持的 MCP 协议版本")
+            headers["MCP-Protocol-Version"] = version
+            await self._post(url, headers, "notifications/initialized", {})
+            self.sessions[service] = headers
+        result = await self._post(
+            url, self.sessions[service], "tools/call", {"name": tool, "arguments": args}
+        )
+        if result.get("isError") or str(result.get("code")) in ("401", "403", "429"):
+            check_error(result)
+        payload = result.get("structuredContent")
+        if payload is None:
+            strings = [item["text"] for item in result["content"] if item.get("type") == "text"]
+            if len(strings) != 1:
+                raise ValueError("未识别的 MCP 内容")
+            payload = json.loads(strings[0])
+        if not isinstance(payload, dict):
+            raise ValueError("未识别的 MCP 对象")
+        if (
+            payload.get("success") is False
+            or payload.get("successCode") is False
+            or str(payload.get("code")) in ("401", "403", "429")
+        ):
+            check_error(payload)
+        return payload

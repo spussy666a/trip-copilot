@@ -1,0 +1,61 @@
+"""Explicit opt-in collection. Offline replay never starts Node or an HTTP client."""
+
+import asyncio
+import os
+from contextlib import AsyncExitStack
+from pathlib import Path
+from time import monotonic
+
+import httpx
+
+from ..cache import Cache
+from ..models import ProviderStatus, Snapshot
+from ..resolver import merge
+from . import fliggy, rollinggo_mcp, tuniu
+from .base import Runner
+from .mcp import Client
+
+ADAPTERS = {"fliggy": fliggy, "tuniu": tuniu, "rollinggo": rollinggo_mcp}
+
+
+async def _run(provider, snapshot, cache, offline, start):
+    async with AsyncExitStack() as stack:
+        call = None
+        if not offline:
+            if provider == "fliggy":
+                call = fliggy.installed()
+            else:
+                key = os.getenv(
+                    "TUNIU_ACCESS_TOKEN" if provider == "tuniu" else "ROLLINGGO_API_KEY"
+                )
+                if key:
+                    http = await stack.enter_async_context(
+                        httpx.AsyncClient(timeout=4, trust_env=False)
+                    )
+                    call = Client(http, provider, key).call
+        runner = Runner(provider, snapshot.query, cache, offline, call, start)
+        await ADAPTERS[provider].collect(runner)
+        return runner
+
+
+async def collect(
+    snapshot: Snapshot, *, enabled: set[str], offline: bool, cache_dir: Path
+) -> Snapshot:
+    if enabled - ADAPTERS.keys() or (enabled and snapshot.demo):
+        raise ValueError("未允许的查询")
+    start = monotonic()
+    out = snapshot.model_copy(deep=True)
+    names = [p for p in ADAPTERS if p in enabled]
+    if not names:
+        return out
+    with Cache(cache_dir).batch(offline=offline) as cache:
+        results = await asyncio.gather(
+            *(_run(p, snapshot, cache, offline, start) for p in names), return_exceptions=True
+        )
+    for name, result in zip(names, results, strict=True):
+        if isinstance(result, BaseException):
+            out.provider_status[name] = ProviderStatus(status="error", reason="来源暂不可用")
+        else:
+            out.provider_status.update(result.status)
+            merge(out, result.offers)
+    return out
