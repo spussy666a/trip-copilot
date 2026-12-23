@@ -1,91 +1,49 @@
-# trip-copilot
+# Trip Copilot · 国内自由行比价
 
-> **一句话定位**：面向个人与同行人的**车票、机票、实时酒店房型一站式实时比价、总账核算与避坑决策工作台**——全链路纯 CLI / MCP 实时取数（零网页爬取），代码确定性算清隐性成本与衔接避坑，一键输出离线可交互单文件 HTML 决策报告。
+选好去程、返程和具体房价计划，核对全团账单、到店时间和返程到家时间。支持两张独立票混搭，联票与套餐只能整组选择。报告可离线转发，锁定仅保留当前选择。工具不提供代订、支付或库存锁定。
 
----
+**先看样例**　下载 [合成往返工作台](docs/demo/domestic-weekend.html) 并用浏览器打开。页面里的票价、车次、酒店和余量均为虚构。首版只比较境内人民币、成人、一个目的地、连续住宿、每方向直达。真实双人同价库存和两晚房型尚未完成供应商验收。详见[验收记录](docs/acceptance.md)。
 
-## 为什么做 trip-copilot？（业务背景与痛点）
+## 从项目根目录运行
 
-安排一趟「机票 / 高铁 + 酒店」出行时，真正费时且容易踩坑的往往不是“查不到票”，而是：
+准备 Python 3.11 以上和 uv，首次安装依赖需联网。后续离线复现可给 uv 加 `--offline`。程序不请求大模型，`--no-llm` 保留兼容。
 
-1. **多 App 反复切屏比价，总账永远算不清**：12306 查高铁、比价/航司 App 查机票、OTA 查酒店，票面价、税费、多晚房费、托运行李费与机场接驳费分散在各处，很难一眼算清**全程含税总价**。
-2. **只看票面时间，忽视“门到门”真实路程与隐性成本**：飞 3 小时看似很快，但算上远郊机场提前值机安检、落地取行李与进城接驳，门到门可能接近 6 小时；红眼低价裸票加上托运行李和凌晨打车费，实付甚至比正班直飞还贵。
-3. **跨环节避坑全靠人脑记忆**：晚班/跨夜落地撞上「非 24 小时前台」吃闭门羹、先订了「不可取消」特惠房再发现航班涨价、同房不同价（无窗/不含早/不可退混在低价列表里），以及找不到发给同行人一起商量的清晰汇总页。
-
----
-
-## 最终想要的效果（端到端体验）
-
-```mermaid
-flowchart LR
-    A["输入出发地 / 目的地<br/>日期 / 预算 / 偏好"] --> B["并发调用 CLI / MCP<br/>采集实时票价、房型与路程<br/>（精确到采集时间戳）"]
-    B --> C["确定性代码引擎<br/>CNY 含税总账 + 门到门估算<br/>+ 帕累托筛选 + 跨模块避坑"]
-    C --> D["自动弹出单文件可交互<br/>HTML 决策工作台<br/>（离线可发给同行人）"]
+```sh
+uv sync --locked
+uv run trip-copilot plan --mock --no-llm --open
+uv run trip-copilot plan --input examples/weekend.json --mock --open
+uv run trip-copilot plan --input tests/fixtures/sha-ctu-weekend.json --adults 2 --rooms 1 --hotel-area 春熙路 --budget 4000 --mock --no-llm
+uv run trip-copilot plan --input docs/demo/workbench-preview.html --offline
 ```
 
-一次命令查询后，系统会自动生成并弹出一个**零外部依赖的单文件 HTML 决策工作台**：
-- **权重滑块实时重排**：拖动「更省钱 ↔ 更省时」滑块，实时重排大交通方案并更新帕累托散点图；一键开启「过滤红眼/极晚落地」「仅看免费取消房型」硬过滤。
-- **双栏搭积木算总价**：左栏勾选高铁/航班、右栏勾选具体实时酒店房型，顶部悬浮栏 0 延迟刷新「交通 + 隐性成本 + 酒店」CNY 全程含税总价、预算结余及**票面耗时 / 门到门预估耗时**。
-- **动态避坑预警**：切换组合时实时检测跨模块风险（例如凌晨落地 × 非 24h 前台高危红灯、跨夜入住日期核对、不可退房下单顺序提示）。
-- **透明复核与行动闭环**：查看前后 ±3~5 天购票时机低价柱图、展开折叠的「被淘汰方案及量化原因」、点击官方/OTA 直达链接购票或一键复制完整核对清单，直接微信/邮件发给同行人离线打开拍板。
+第一条样本是上海往返成都，周五晚出发、周日晚从成都返回，两人一间两晚。两人含税票 2 × (650 + 600)，两晚房 2 × 400，另付行李 100，已知 3,400 元。四段接驳合乘估算 120 元，预计 3,520 元，预计余 480 元。预算不包含餐饮、景点和购物。第二条样本能切换机铁、晚到、超支及套餐。旧[单程预览](docs/demo/workbench-preview.html)仍可独立打开，导入时不补造返程。
 
-> **立即预览目标交互效果**：无需安装任何依赖，直接用浏览器双击打开仓库内的静态交互原型 👉 **[docs/demo/workbench-preview.html](docs/demo/workbench-preview.html)**（内置「上海 → 成都 周末 2 晚」虚拟示例数据，可直接体验滑块重排、帕累托散点图、双栏算总价与红眼×非24h前台高危红灯联动）。
+## 填自己的行程
 
----
+复制 [输入模板](tests/fixtures/sha-ctu-weekend.json) 到本地 `outputs/`，替换行程及全部报价，删除 `provider_status` 的演示数据，手填时设置 `demo: false`。不要把个人凭据放进文件。仅查候选时只保留 `schema_version` 和 `query`。运行示例中的日期、价格不能用于实际购买。
 
-## 核心能力清单
+```sh
+uv run trip-copilot plan --input outputs/my-trip.json --offline --open
+uv run trip-copilot plan --input outputs/my-trip.json --out-window 18:00-23:59 --back-window 18:00-23:59 --arrive-by 2027-01-10T23:59:00+08:00 --budget 4000
+```
 
-- **大交通实时比价（机票 + 高铁/火车票）**：自动解析同城多机场（如上海 `SHA`/`PVG`、成都 `CTU`/`TFU`）与多车站，并发拉取直达与常规中转实时报价、余票及多渠道购票链接。
-- **实时酒店房型精细比选**：不看模糊“酒店起价”，直取具体房型实时含税总价，强制同屏展示**全程含税总价、含早/不含早、免费取消截止点、窗型、床型、可入住人数、24h 前台支持**与精确采集时间，杜绝“同房不同价”比价失真。
-- **门到门路程与隐性成本显性化**：同时给出「票面耗时」与「门到门预估耗时」（含安检候车冗余与机场/车站接驳），自动显性化廉航托运行李费与远郊机场夜间/早班打车费。
-- **购票时机与跨模块退改避坑攻略**：提供前后 ±3~5 天最低价矩阵与错峰省钱量化建议，自动执行单程/往返首尾日期 × 入离店日期联动校验、晚班落地 × 前台接待校验、不可取消房下单顺序提醒，支持 `--no-llm` 确定性攻略模板与可选 AI 只读润色。
+- 显式参数覆盖 JSON，再补默认值。时区为 Asia/Shanghai，出发时窗只管当地发车或起飞。返程跨到周一仍可选，只有另设周日到家截止才会按到家时间排除。住宿日期可独立指定。多间房用 `occupancy` 逐间分配，人数总和须等于 `adults`。`bags_kg` 按人填，0 表示不托运。
+- 每项 `quote.id` 唯一。`observed_at` 和可选 `expires_at` 带时区。手填 `amount_fen` 用非负整分，或提供人民币元字符串 `raw_price` 和 `currency: CNY`。明确免费才填 0。每人、全团、每间每晚、含税间夜均价、首夜分别为 `person`、`group`、`room_night`、`nightly_average`、`first_night`。逐晚价用 `nightly_fen`。均价只估算，首夜不能乘晚数。`tax_fen` 和报价同单位，`baggage_fen` 为该票所覆盖全团另付的行李金额。
+- `basis` 取 known、estimate 或 lead，分别表示有依据、估算或仅线索。缺价、库存未知、待确认、过期分开处理。缺返程价时示例只有已知 2,200 元和接驳估算，不能拿去程当往返。票房库存 `available` 只填写相同价计划可用座位或房间数量。不同渠道不能互补同一笔报价。
+- 接驳四段按 out_start、out_end、back_start、back_end 填，单位 car 按车、person 按人。指定 transport_id 或 stay_id 时仅适用相应选择。不具备具体起终点时保留未知。国内航班默认提前 120 分钟，火车 40 分钟。时间估算需结合实际站点核对。
+- `--mock` 专用于演示，`--offline` 只用本地资料，两者互斥。未指定 `--open` 不启动浏览器。默认按时间生成 `outputs/*.html`，可用 `--output` 指定新文件，拒绝覆盖。退出码 0 有候选（可能缺项），1 写出失败，2 输入错误，3 已写诊断但无候选。
+- 费用、时间和风险按同一个组合 ID 展示。先看完整与预计报价，再核对待确认、排除原因和时效。滑块只改变排序。锁定后若筛选排除了锁定项，解除锁定或撤回筛选再比较。更换联票、套餐必须整组操作。
 
----
+## 只读接口与回退
 
-## 纯 CLI / MCP 实时数据来源一览表（零网页爬取）
+默认关闭外部通道。仅在已有查询授权且知晓用量后显式启用。接口清单见[只读接入说明](docs/providers.md)。报告打开不自动联网。不要分享原始输入、缓存或命令行日志。分享前复核酒店名、备注和链接是否含个人信息。过期后手工重查，保留旧快照，最终价格与规则以供应商页面为准。
 
-全链路严格通过标准 **CLI / MCP / Python 直连库**获取实时数据，**严禁引入 Playwright / DrissionPage / Selenium 等浏览器自动化或网页 DOM 爬取**，每条报价均附带精确采集时间戳（`fetched_at`）与降级状态标牌：
+## 开发和验收
 
-| 业务领域 | 接入通道 / 开源组件 | 接入方式 | 获取的核心实时信息 | 降级与容错策略 |
-| :--- | :--- | :--- | :--- | :--- |
-| **国内火车票 / 高铁** | `Joooook/12306-mcp`（兼容 `12306-skill` / `mcp-server-12306`） | MCP（stdio / HTTP） | 车次、发到站时刻、各席别实时余票与票价、常规换乘、12306 查票入口与车次复制串 | 单源超时仅标记 `degraded`，不阻断机票与酒店输出 |
-| **机票检索与低价日期矩阵** | `punitarani/fli`（Python / CLI / `fli-mcp`） | Python 直连 / CLI / MCP | Stage 1：目标日直达与单次中转航班、出发日前后 ±3~5 天最低价日期矩阵、Google Flights `tfs` 深链 | 同城多机场并发检索；单源失败独立降级 |
-| **机票多渠道购票链接** | `saraswatayu/swoop`（`GetBookingResults`） | Stage 2 懒加载（Python） | 仅针对初筛 **Top 3~5** 候选航班懒加载航司官网与 OTA 实时含税核价与直达 `booking_url` | 限流或超时自动回退至 Stage 1 `tfs` 深链并下调价格可信度标注 |
-| **实时酒店房型（主通道）** | `RollingGo-AI/rollinggo-hotel-mcp-cn` | 官方免费 MCP（需免费 Key） | 国内外 200 万+ 酒店实时房型总价、早餐、窗型/床型、免费取消截止点、24h 前台限制 | 无 Key、配额受限或超时自动无缝切换至 `stays` 免 Key 通道 |
-| **实时酒店房型（免 Key 通道）** | `him229/stays`（Google Hotels RPC） | 免 Key Python / CLI / FastMCP | 零配置开箱即用的实时房型与多 OTA 含税报价及直达预订链接 | 与 RollingGo 通过 `providers/hotel/router.py` 自动路由与去重互补 |
-| **地点标准化与门到门接驳** | 内置 `Location Resolver` + 规则估算引擎（预留地图 CLI/MCP 扩展口） | 本地确定性规则 + 可插拔 MCP | 城市名 → 12306 车站列表 / 多机场 IATA / 商圈坐标；安检候车冗余与远郊机场夜间打车估算 | 零外网依赖稳定运行，后续可按需接入高德/Google Maps CLI/MCP |
+```sh
+uv run pytest
+uv run ruff check .
+uv run python scripts/benchmark.py
+```
 
----
-
-## 做什么 vs 不做什么（能力边界与合规红线）
-
-| 我们做什么（In Scope） | 我们坚决不做什么（Out of Scope & 合规红线） |
-| :--- | :--- |
-| ✅ 并发聚合机票、高铁、实时酒店房型的含税总价与时效时间戳 | ❌ **不做浏览器自动化或网页爬取**（严禁 Playwright / Selenium / 反爬破解） |
-| ✅ 用确定性代码算清隐性成本、门到门耗时、帕累托前沿与跨模块避坑 | ❌ **不做资金代收代付、不自动下单出票、不做抢票脚本** |
-| ✅ 输出离线可交互单文件 HTML 工作台与官方/OTA 外部直达购票链接 | ❌ **不要求也不保存任何个人 12306 / 航司 / OTA 账号密码或登录 Cookie** |
-| ✅ 支持 `--no-llm` 全确定性离线算账与规则模板攻略（AI 仅可选润色） | ❌ **绝不让大模型篡改、编造任何价格、时刻、车次、航班号或退改规则** |
-
----
-
-## 文档导航索引
-
-- **[业务需求与交互效果规格书](docs/product-and-ux.md)**：典型出行场景、工作台 5 大交互区块、门到门路程与实时价格规则、酒店房型必显字段、单程/往返日期联动规则与三阶段演进体验。
-- **[目标交互效果静态原型（可离线双击打开）](docs/demo/workbench-preview.html)**：零外部 CDN 的单文件 HTML 交互演示（上海 → 成都 周末 2 晚虚拟数据）。
-- **[v1 架构设计文档](docs/architecture.md)**：L1~L6 分层架构、纯 CLI/MCP 数据流、地点标准化与门到门接驳设计、Pydantic v2 领域契约、确定性决策与避坑引擎（`pitfalls.py`）、目录结构与合规红线。
-- **[架构决策记录（ADR-001 ~ ADR-006）](docs/adr/0001-v1-architecture-decisions.md)**：首期范围、零爬虫策略、单文件 HTML 工作台、直达/常规中转边界、`--no-llm` 入口及门到门/时间戳/地点标准化决策。
-- **[分阶段研发路线图与交接清单](docs/roadmap-and-tasks.md)**：M0 ~ M4 里程碑交付物、任务清单、量化验收标准与离线快照测试要求。
-- **工程基线配置**：[.gitignore](.gitignore) · [.env.example](.env.example) · [LICENSE](LICENSE)（MIT）
-
----
-
-## 当前状态与里程碑概览
-
-> 当前处于 **仓库初始化与架构/产品规格定稿完成** 阶段（尚未编写 Python 应用代码），即将进入 **M0 工程骨架与工作台原型** 研发阶段。
-
-- [x] **仓库初始化与规格定稿**：完成项目定位、产品交互规格（[product-and-ux.md](docs/product-and-ux.md)）、离线可交互预览原型（[workbench-preview.html](docs/demo/workbench-preview.html)）、v1 架构与 ADR-001~006 定稿、以及 `.gitignore` / `.env.example` / `LICENSE` 基线。
-- [ ] **M0**：搭建 `uv` 工程骨架、Pydantic v2 领域契约（含 `fetched_at`、`ProviderStatus`、门到门字段与酒店必显字段）与单文件 HTML 工作台模板（详见 [M0 任务清单](docs/roadmap-and-tasks.md#m0工程骨架--pydantic-契约--单文件-html-工作台原型12-天)）
-- [ ] **M1**：打通地点标准化（`Location Resolver`）、门到门接驳估算、12306 + `fli` + `swoop` 交通纯 CLI/MCP 链路与 SQLite TTL 缓存（详见 [M1 任务清单](docs/roadmap-and-tasks.md#m1交通纯-cli--mcp-链路打通12306--fli--swoop-两阶段懒加载--sqlite-ttl-缓存23-天)）
-- [ ] **M2**：打通 `RollingGo` + `stays` 实时酒店房型双通道、自动路由与酒店必显字段归一化（详见 [M2 任务清单](docs/roadmap-and-tasks.md#m2实时酒店房型纯-cli--mcp-双通道打通stays-免-key--rollinggo-mcp--router23-天)）
-- [ ] **M3**：落地确定性隐性成本/帕累托/跨模块避坑与往返首尾日期联动引擎（`pitfalls.py`）、攻略闭环与全量离线单测（详见 [M3 任务清单](docs/roadmap-and-tasks.md#m3确定性引擎--跨模块避坑规则--攻略闭环与离线单测23-天)）
-- [ ] **M4**：按需演进空铁联运与过夜中转、约 50 行 FastAPI 本地微 Web 与 MCP Apps（`ui://`）封装（详见 [M4 任务清单](docs/roadmap-and-tasks.md#m4后续演进项v1-闭环后按需迭代)）
+参见 [ADR-007](docs/adr/0007-domestic-comparison.md)、[产品范围](docs/product-and-ux.md)、[架构](docs/architecture.md)、[路线图](docs/roadmap-and-tasks.md)。历史文档里的海外、多币种和自动日历属于后续规划。

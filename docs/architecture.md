@@ -1,5 +1,7 @@
 # trip-copilot v1 架构设计文档
 
+> **国内首版现行架构**　见 [ADR-007](adr/0007-domestic-comparison.md)。下文是开发前的 v1.1 草案。实际以 `src/trip_copilot/models.py` 为准，金额单位为人民币分，时间含偏移，国内航班默认提前 120 分钟。CLI 校验后交给 pipeline 按需读取缓存或白名单来源，再由 engine 生成组合与账单。report 输出可离线打开的 v2 数据和页面。原草案的浮点金额、强制在线来源、仅一组推荐与单笔交通相加均已替代。
+
 > **版本**：v1.1（已补齐门到门路程估算、实时价格时效契约、地点标准化、酒店必显字段与往返首尾日期联动校验）  
 > **更新日期**：2026-12-23  
 > **关联文档**：[项目首页 README](../README.md) · [业务需求与交互效果规格书](./product-and-ux.md) · [交互原型预览](./demo/workbench-preview.html) · [架构决策记录（ADR-001 ~ ADR-006）](./adr/0001-v1-architecture-decisions.md) · [分阶段研发路线图与交接清单](./roadmap-and-tasks.md)
