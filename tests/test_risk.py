@@ -34,6 +34,13 @@ def test_transfer_source_and_leave_time(sample):
     assert c.expires_at < now
 
 
+def test_explicit_room_name(sample):
+    sample.query.room_type = "不匹配的房型"
+    assert choice(sample).group == "excluded"
+    sample.query.room_type = sample.stays[0].room
+    assert choice(sample).group == "estimated"
+
+
 def test_impossible_checkin_and_pending_package():
     s = read_snapshot(Path("examples/weekend.json"), {}, True)
     s.bundles[1].stay_confirmed = False

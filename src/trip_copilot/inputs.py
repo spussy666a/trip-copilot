@@ -109,3 +109,24 @@ def read_snapshot(path: Path | None, overrides: dict, mock: bool = False) -> Sna
     if mock and not raw.get("demo"):
         raise ValueError("--mock 只接收 demo=true 的合成样例")
     return Snapshot.model_validate(raw)
+
+
+def supplement(base: Snapshot, path: Path) -> Snapshot:
+    """Combine independently normalized v2 evidence, never raw vendor output."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or data.get("schema_version") != 2:
+        raise ValueError("supplement 只接受 v2 快照")
+    other = Snapshot.model_validate(data)
+    if base.legacy or other.legacy or other.demo != base.demo or base.query != other.query:
+        raise ValueError("supplement 须与输入的模式和行程条件完全一致，旧版不支持追加")
+    if other.provider_status.keys() & base.provider_status.keys():
+        raise ValueError("supplement 存在重复 provider_status，请分开标注来源")
+    return Snapshot(
+        query=base.query,
+        demo=base.demo,
+        transports=base.transports + other.transports,
+        stays=base.stays + other.stays,
+        transfers=base.transfers + other.transfers,
+        bundles=base.bundles + other.bundles,
+        provider_status=base.provider_status | other.provider_status,
+    )

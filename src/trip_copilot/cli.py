@@ -1,10 +1,14 @@
+import asyncio
+import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 import typer
 from pydantic import ValidationError
 
-from .inputs import read_snapshot
-from .models import parse_fen
+from .config import DEFAULT_CACHE, DEFAULT_OUTPUT, channels
+from .inputs import read_snapshot, supplement
+from .models import CN, parse_fen
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 
@@ -17,6 +21,9 @@ def main():
 @app.command()
 def plan(
     input_file: Path | None = typer.Option(None, "--input"),
+    extra_files: list[Path] = typer.Option(
+        [], "--supplement", help="追加相同行程的独立 v2 报价文件，可重复"
+    ),
     origin: str | None = typer.Option(None, "--from"),
     destination: str | None = typer.Option(None, "--to"),
     depart: str | None = None,
@@ -26,6 +33,7 @@ def plan(
     checkin: str | None = None,
     checkout: str | None = None,
     hotel_area: str | None = None,
+    room_type: str | None = None,
     out_window: str | None = None,
     back_window: str | None = None,
     arrive_by: str | None = None,
@@ -35,13 +43,30 @@ def plan(
     no_llm: bool = typer.Option(False, "--no-llm"),
     open_report: bool = typer.Option(False, "--open"),
     output: Path | None = None,
+    provider: list[str] = typer.Option(
+        [],
+        "--provider",
+        help="按来源或单项启用，例如 fliggy、tuniu.flight、rollinggo.hotel、amap，可重复",
+    ),
+    cache_dir: Path = DEFAULT_CACHE,
+    routes: Path | None = typer.Option(None, help="高德路线 JSON，仅显式启用高德后才发送坐标"),
 ):
-    """校验查询。出发时窗使用当地 HH:MM-HH:MM，到达截止需带日期和时区。"""
+    """生成离线决策报告。出发时窗使用当地 HH:MM-HH:MM，到达截止需带日期和时区。"""
     try:
         if mock and offline:
             raise ValueError("--mock 与 --offline 互斥")
         if budget is not None and parse_fen(budget) is None:
             raise ValueError("budget 应为非负人民币金额")
+        enabled = set(provider)
+        channels(enabled)
+        if output and output.suffix.lower() != ".html":
+            raise ValueError("output 应为新的 .html 文件")
+        if mock and input_file is None:
+            input_file = Path(__file__).with_name("demo.json")
+            if not input_file.exists():
+                input_file = (
+                    Path(__file__).resolve().parents[2] / "tests/fixtures/sha-ctu-weekend.json"
+                )
         s = read_snapshot(
             input_file,
             dict(
@@ -54,6 +79,7 @@ def plan(
                 checkin=checkin,
                 checkout=checkout,
                 hotel_area=hotel_area,
+                room_type=room_type,
                 out_window=out_window,
                 back_window=back_window,
                 arrive_by=arrive_by,
@@ -61,13 +87,58 @@ def plan(
             ),
             mock,
         )
+        for path in extra_files:
+            s = supplement(s, path)
+        if s.demo and enabled:
+            raise ValueError("演示样例不能与 provider 混用")
+        if bool(routes) != ("amap" in enabled) or (offline and routes):
+            raise ValueError("routes 和 --provider amap 必须同时指定且不能离线使用")
+        if routes:
+            from .providers.amap import validate_routes
+
+            route_data = validate_routes(routes.read_bytes(), s)
     except ValidationError as exc:
         for err in exc.errors(include_input=False):
             typer.echo(f"{'.'.join(map(str, err['loc']))} · {err['msg']}", err=True)
         raise typer.Exit(2)
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except (KeyError, TypeError, OSError, AttributeError, UnicodeError):
+        typer.echo("输入错误 · 请检查文件路径、编码和数据结构", err=True)
+        raise typer.Exit(2)
+    except ValueError as exc:
         typer.echo(f"输入错误 · {exc}", err=True)
         raise typer.Exit(2)
     typer.echo(
         f"v{s.schema_version} · {s.query.adults} 位成人 · {s.query.rooms} 间 · {s.query.nights} 晚 · 预算分 {s.query.budget_fen}"
     )
+    from .pipeline import generate
+    from .report import render
+
+    try:
+        target = output or DEFAULT_OUTPUT / datetime.now(CN).strftime("trip-%Y%m%d-%H%M%S-%f.html")
+        if target.exists():
+            raise FileExistsError
+        payload = asyncio.run(
+            generate(
+                s,
+                enabled=enabled,
+                offline=offline,
+                cache_dir=cache_dir,
+                routes=route_data if routes else [],
+            )
+        )
+        html = render(payload)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("x", encoding="utf-8", newline="\n") as f:
+            f.write(html)
+    except FileExistsError:
+        typer.echo("output 已存在，换一个文件名以保留旧报告", err=True)
+        raise typer.Exit(1)
+    except (OSError, ValueError, RuntimeError):
+        typer.echo("报告生成失败，请检查输入与输出目录", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"{len(payload.combinations)} 组 · {target}")
+    if open_report:
+        webbrowser.open(target.resolve().as_uri())
+    if not (payload.transports or payload.stays or payload.bundles):
+        typer.echo("无候选，已写出诊断报告", err=True)
+        raise typer.Exit(3)

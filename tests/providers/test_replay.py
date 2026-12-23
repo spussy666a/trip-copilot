@@ -485,6 +485,9 @@ async def test_cache_scope_and_replay(snapshot, monkeypatch):
     snapshot.query.hotel_area = "新区域"
     assert not (await run(snapshot, {"rollinggo"}, True)).stays
     snapshot.query.hotel_area = "春熙路"
+    snapshot.query.room_type = "双床房"
+    assert not (await run(snapshot, {"rollinggo"}, True)).stays
+    snapshot.query.room_type = ""
     monkeypatch.setenv("ROLLINGGO_ACCOUNT_ALIAS", "other")
     assert not (await run(snapshot, {"rollinggo"}, True)).stays
     monkeypatch.delenv("ROLLINGGO_ACCOUNT_ALIAS")
@@ -492,7 +495,12 @@ async def test_cache_scope_and_replay(snapshot, monkeypatch):
     snapshot.query.occupancy = [1]
     snapshot.query.bags_kg = [0]
     assert not (await run(snapshot, {"rollinggo"}, True)).stays
-    assert len(calls) == 2
+    monkeypatch.setenv("ROLLINGGO_API_KEY", "replay-only")
+    await run(snapshot, {"rollinggo"})
+    snapshot.query.adults, snapshot.query.occupancy, snapshot.query.bags_kg = 2, [2], [0, 0]
+    snapshot.query.room_type = "双床房"
+    assert not (await run(snapshot, {"rollinggo"}, True)).stays
+    assert len(calls) == 4
 
 
 async def test_hot_cache(snapshot, monkeypatch):

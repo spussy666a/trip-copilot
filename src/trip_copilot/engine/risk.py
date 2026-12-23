@@ -100,6 +100,8 @@ def check_room(query: TripQuery, stay: StayOffer, now: datetime, *, package: boo
     risk = Risk()
     if not stay.room or not stay.plan:
         risk.verify("具体房型或价计划不明")
+    if query.room_type and stay.room and query.room_type not in stay.room:
+        risk.excluded.append("房型与指定条件不符")
     if stay.earliest and stay.earliest.astimezone(CN).date() > query.checkout:
         risk.excluded.append("最早入住时间已超过退房日期")
     if (stay.checkin and stay.checkin != query.checkin) or (

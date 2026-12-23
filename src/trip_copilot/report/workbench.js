@@ -149,6 +149,7 @@
             "最迟到家 " + (query.arrive_by ? date(query.arrive_by) : "不限，可次日到"),
             "入住 " + query.checkin + " 至 " + query.checkout,
             "逐间入住 " + query.occupancy.join(" / ") + " 人",
+            "房型关键词 " + (query.room_type || "不限"),
             "逐人托运 " + query.bags_kg.join(" / ") + " kg",
             "交通方式 " + query.modes.map(m => modes[m]).join(" / "),
             query.refundable_only ? "仅限可取消" : "退改不限",

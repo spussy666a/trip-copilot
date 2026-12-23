@@ -48,6 +48,7 @@ class TripQuery(Record):
     occupancy: list[Count] = []
     bags_kg: list[Annotated[int, Field(strict=True, ge=0, le=100)]] = []
     hotel_area: str = ""
+    room_type: str = Field(default="", max_length=100)
     start_location: str = ""
     end_location: str = ""
     out_window: str = "00:00-23:59"
