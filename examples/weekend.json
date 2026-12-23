@@ -322,7 +322,8 @@
         "tax_included": true,
         "available": 4,
         "adults": 2,
-        "baggage_included": true,
+        "baggage_included": false,
+        "baggage_fen": 10000,
         "terms": "出发前可退改，需核对费用"
       }
     },

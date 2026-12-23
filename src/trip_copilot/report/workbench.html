@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-@@DIGEST@@'">
+<title>Trip Copilot · 行程工作台</title>
+<style>@@STYLE@@</style>
+</head>
+<body>
+<header>
+  <div class="shell bar">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#006858"/><path d="M7 18 33 7l-8 26-6-10Z" fill="#d8fcba"/><path d="m19 23 14-16-18 13 1 9Z" fill="#61c9a0"/></svg>
+      Trip Copilot
+    </div>
+    <span id="mode" class="tag"></span>
+    <div class="spacer"></div>
+    <a href="#sources" id="source-link"></a>
+    <button id="copy" class="primary">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1"/></svg>
+      复制核对清单
+    </button>
+  </div>
+</header>
+<main class="shell">
+  <noscript>请允许本地 JavaScript 运行以查看和比较行程。工作台不会自动联网。</noscript>
+  <section class="intro">
+    <div><h1 id="route">行程工作台</h1><p id="trip"></p></div>
+    <div class="stamp"><span id="generated"></span><br>北京时间 UTC+8 · 仅本次已查结果</div>
+  </section>
+  <details class="conditions">
+    <summary id="query-summary">查看出行条件</summary>
+    <div id="query" class="grid-lines"></div>
+  </details>
+  <div id="diagnosis" role="status" hidden></div>
+  <section id="current" aria-label="当前选择">
+    <div class="hero">
+      <div>
+        <div class="hero-head">当前选择 <span id="evidence"></span></div>
+        <div id="total" class="total"></div>
+        <div id="subtotal"></div>
+      </div>
+      <div>
+        <div class="hero-head" id="budget-label"></div>
+        <strong id="balance"></strong>
+        <div id="delta"></div>
+      </div>
+      <div>
+        <div class="hero-head">预计门到门 <span id="duration-label"></span></div>
+        <strong id="duration"></strong>
+        <div id="ticket-time"></div>
+      </div>
+      <div>
+        <div class="hero-head">预计抵达</div>
+        <div id="arrival"></div>
+      </div>
+    </div>
+    <div class="ribbon"><span id="fresh"></span><a href="#bill">查看账单 ↓</a></div>
+  </section>
+  <div class="notice">
+    <span id="as-of"></span>
+    价格和余量会变动。请在供应商页面核对当时的报价、库存与退改条款。
+  </div>
+  <div id="issues"></div>
+  <section id="controls" class="panel">
+    <div class="weights">
+      <label for="weight">推荐偏好</label><output id="weight-value" for="weight"></output>
+      <div class="range"><span>省钱</span><input type="range" id="weight" min="0" max="1" step="0.01"><span>省时</span></div>
+    </div>
+    <div class="filters">
+      <label>去程 <select id="filter-out"><option value="">全部方式</option><option value="flight">飞机</option><option value="rail">高铁</option></select></label>
+      <label>返程 <select id="filter-back"><option value="">全部方式</option><option value="flight">飞机</option><option value="rail">高铁</option></select></label>
+      <label><input type="checkbox" id="within">预算内</label>
+      <label><input type="checkbox" id="refundable">可取消</label>
+      <label title="排除 23:00 至次日 06:00 前抵达或跨日到站的班次"><input type="checkbox" id="daytime">避开晚到</label>
+      <button id="reset" class="quiet">清除筛选</button>
+    </div>
+  </section>
+  <div id="conflict" class="alert" role="status" hidden></div>
+  <div class="layout">
+    <div class="column">
+      <section class="panel" id="itinerary">
+        <div class="heading"><h2>我的行程</h2><button class="quiet" id="unlock">全部解锁</button></div>
+        <p class="hint">锁定只固定选择，不占库存、不锁价。筛选或拖动滑块会保留当前选择。</p>
+        <div id="segments"></div>
+        <div id="risk"></div>
+      </section>
+      <section class="panel" id="bill">
+        <div class="heading"><h2>费用明细</h2><small>全团 · 人民币</small></div>
+        <div id="charges"></div>
+        <div id="bill-sum"></div>
+        <p class="hint">只计交通、行李、住宿与接驳。餐饮、景点和购物另计。</p>
+      </section>
+      <section class="panel" id="share">
+        <div class="heading"><h2>出发前核对</h2><button id="copy-again" class="quiet">复制清单</button></div>
+        <p class="hint">按清单自行搜索。打开供应商网站需联网，请重新确认价格、余量和退改条款。</p>
+        <div id="links"></div>
+        <details id="check-details"><summary>展开核对清单</summary><textarea id="checklist" readonly aria-label="核对清单" rows="14"></textarea></details>
+      </section>
+    </div>
+    <div class="column" id="comparison">
+      <section class="panel">
+        <div class="heading"><h2>本次推荐</h2><small id="recommend-label"></small></div>
+        <div id="recommendations"></div>
+        <details><summary>推荐依据</summary>
+          <p>优先比较完整报价，其次是预计总额。只在同一组内对全团费用、去返门到门耗时分别归一化，再按偏好加权。相同时依次看风险提示数、金额、耗时和方案编号。缺项、硬冲突和过期方案不参与排名。</p>
+        </details>
+      </section>
+      <section class="panel" id="plot">
+        <div class="heading"><h2>费用与时间</h2><small id="plot-label"></small></div>
+        <canvas id="scatter" aria-label="横轴为往返门到门分钟，纵轴为全团费用。可点击散点，或使用下方列表选择。" role="img"></canvas>
+        <div id="legend"><span>● 飞机</span><span>■ 高铁</span><span>◆ 混搭</span><span>◎ 当前</span><span>★ 综合推荐</span></div>
+        <p id="frontier" class="hint"></p>
+      </section>
+      <section class="panel" id="options">
+        <div class="heading"><h2>全部方案</h2><small id="count"></small></div>
+        <div id="tabs" class="tabs" role="group" aria-label="按证据和可行性查看"></div>
+        <div id="candidates"></div>
+        <div id="page"><button id="prev">上一页</button><span id="page-number"></span><button id="next">下一页</button></div>
+        <details id="coverage"><summary>查看机铁搭配及缺失原因</summary><div id="coverage-lines"></div></details>
+      </section>
+    </div>
+  </div>
+  <section class="panel" id="sources">
+    <div class="heading"><h2>数据来源</h2><small id="source-time"></small></div>
+    <div id="provider-status"></div>
+    <details id="raw-options"><summary>查看单项候选与余量</summary><div id="offers"></div></details>
+  </section>
+  <footer><b>Trip Copilot</b><span>离线快照 · 不自动联网 · 不代订</span></footer>
+</main>
+<div id="toast" role="status" hidden></div>
+<script type="application/json" id="trip-data">@@DATA@@</script>
+<script>@@SCRIPT@@</script>
+</body>
+</html>

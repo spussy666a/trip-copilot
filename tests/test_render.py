@@ -1,0 +1,279 @@
+"""The report is a presentation boundary, not a second pricing engine."""
+
+import base64
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from trip_copilot.models import CN, Charge, Combination, Snapshot, TripReportPayload
+from trip_copilot.report import render
+
+FIXTURE = Path(__file__).parent / "fixtures" / "sha-ctu-weekend.json"
+NODE = shutil.which("node")
+
+
+@pytest.fixture
+def payload():
+    snapshot = Snapshot.model_validate_json(FIXTURE.read_bytes())
+    c = Combination(
+        id="out1|back1|stay1|",
+        out_id="out1",
+        back_id="back1",
+        stay_id="stay1",
+        group="estimated",
+        known_fen=340000,
+        estimated_fen=12000,
+        total_fen=352000,
+        balance_fen=48000,
+        out_minutes=415,
+        back_minutes=395,
+        charges=[
+            Charge(label="去返票", amount_fen=250000),
+            Charge(label="全团行李", amount_fen=10000),
+            Charge(label="住宿", amount_fen=80000),
+            Charge(label="接驳", amount_fen=12000, estimated=True),
+        ],
+    )
+    return TripReportPayload(
+        **dict(snapshot),
+        generated_at=datetime(2026, 12, 21, 9, tzinfo=CN),
+        combinations=[c],
+        recommended_ids=[c.id],
+        selected_id=c.id,
+    )
+
+
+def extract(html):
+    body = re.search(r'<script type="application/json" id="trip-data">(.*?)</script>', html, re.S)
+    assert body
+    data = json.loads(body[1])
+    catalog = data.pop("charge_catalog")
+    for combo in data["combinations"]:
+        combo["charges"] = [catalog[i] for i in combo.pop("charge_ids")]
+    return data
+
+
+def script(html):
+    return re.search(r"<script>(.*?)</script>", html, re.S)[1]
+
+
+def test_quoted_diagnostics_and_public_hotel_link(payload):
+    payload.issues += [
+        "Authorization: Bearer PRIVATE_TEST_VALUE",
+        '{"token": "PRIVATE_TEST_VALUE"}',
+        "Cookie: test=abc; flag=PRIVATE_TEST_VALUE",
+    ]
+    public = "https://rollinggo.cn/pages/hotel/detail/index?hotelId=123"
+    payload.stays[0].quote.link = public
+    html = render(payload)
+    assert "PRIVATE_TEST_VALUE" not in html and public in html
+    payload.stays[0].quote.link = public + "&order=PRIVATE_ORDER"
+    html = render(payload)
+    assert "PRIVATE_ORDER" not in html and public not in html
+
+
+def test_candidate_shows_unit_price_without_inventing_currency(payload):
+    quote = payload.transports[0].quote
+    quote.basis, quote.currency, quote.raw_price, quote.amount_fen = "lead", None, "420", None
+    entry = extract(render(payload))["transports"][0]["quote"]
+    assert entry["reference"] == "420.00 币种待核"
+    assert "raw_price" not in entry
+
+
+def test_self_contained_and_deterministic(payload):
+    html = render(payload)
+    assert html == render(payload)
+    assert 'lang="zh-CN"' in html and "window.__TRIP_DATA__" in html
+    assert "default-src 'none'" in html and "connect-src 'none'" in html
+    digest = base64.b64encode(hashlib.sha256(script(html).encode()).digest()).decode()
+    assert f"script-src 'sha256-{digest}'" in html
+    assert not re.search(r"<(?:script|link|img|iframe)\b[^>]*(?:src|href)=", html, re.I)
+    assert not re.search(r"fetch\(|XMLHttpRequest|WebSocket|innerHTML|eval\(", script(html))
+    data = extract(html)
+    assert data["schema_version"] == 2 and data["demo"]
+    assert data["selected_id"] == data["combinations"][0]["id"]
+    assert data["combinations"] == [payload.combinations[0].model_dump(mode="json")]
+    assert "amount_fen" not in data["transports"][0]["quote"]
+    assert "amount_fen" not in data["transfers"][0]
+    ids = re.findall(r'\bid="([^"]+)"', html.split("<script")[0])
+    assert len(ids) == len(set(ids))
+    assert {
+        "weight",
+        "within",
+        "filter-out",
+        "filter-back",
+        "bill",
+        "scatter",
+        "copy",
+        "refundable",
+        "conflict",
+        "provider-status",
+        "unlock",
+        "checklist",
+    } <= set(ids)
+
+
+def test_public_fields_and_script_escaping(payload):
+    payload.query.start_location = "PRIVATE_HOME_123"
+    payload.query.end_location = "PRIVATE_OFFICE_456"
+    payload.stays[0].location = "30.123456,104.123456"
+    quote = payload.transports[0].quote
+    quote.notes = "PRIVATE_NOTE"
+    quote.raw_price = "RAW_UPSTREAM"
+    quote.link = "https://www.12306.cn/index/?session=LINK_PRIVATE#booking"
+    payload.provider_status["demo"].reason = "token=TOKEN_PRIVATE"
+    payload.issues = ["PRIVATE_HOME_123", "http://example.invalid/?cookie=COOKIE_PRIVATE"]
+    payload.combinations[0].charges[0].detail = "密钥=KEY_PRIVATE"
+    attack = "</script><img src=x onerror=alert(1)><script>\u2028&\u2029"
+    payload.stays[0].hotel = attack
+    payload.combinations[0].warnings = [attack]
+    payload.provider_status[attack] = payload.provider_status["demo"]
+    html = render(payload)
+    for value in (
+        "PRIVATE",
+        "RAW_UPSTREAM",
+        "30.123456",
+        "104.123456",
+        "start_location",
+        "end_location",
+        '"notes"',
+        '"location"',
+        '"raw_price"',
+        "<img",
+        "</script><",
+    ):
+        assert value not in html
+    assert html.count("</script>") == 2
+    data = extract(html)
+    assert data["stays"][0]["hotel"] == attack
+    assert attack in data["provider_status"]
+    assert data["combinations"][0]["warnings"] == [attack]
+    assert data["transports"][0]["quote"]["link"] == "https://www.12306.cn/index/"
+    assert quote.notes == "PRIVATE_NOTE" and "LINK_PRIVATE" in quote.link
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,abc",
+        "http://www.12306.cn/",
+        "https://www.12306.cn.example.org/",
+        "https://www.12306.cn@evil.example/",
+        "https://user:password@www.12306.cn/",
+        "https://www.12306.cn:443/",
+        "https://www.12306.cn/order?secret=abc",
+        "https://www.tuniu.com/%2F%2Fevil",
+        "https://www.fliggy.com\\@example.org",
+        "https://[broken/",
+        "https://127.0.0.1/",
+    ],
+)
+def test_untrusted_links_omitted(payload, url):
+    payload.stays[0].quote.link = url
+    assert "link" not in extract(render(payload))["stays"][0]["quote"]
+
+
+def test_partial_and_diagnostic(payload):
+    payload.legacy = True
+    c = payload.combinations[0]
+    c.total_fen = c.balance_fen = c.back_id = None
+    c.group, c.missing = "pending", ["缺返程"]
+    html = render(payload)
+    data = extract(html)
+    assert "去程小计" in html and data["legacy"]
+    assert data["combinations"][0]["total_fen"] is None
+    assert data["combinations"][0]["missing"] == ["缺返程"]
+    payload.combinations.clear()
+    payload.transports.clear()
+    payload.stays.clear()
+    payload.selected_id = None
+    payload.recommended_ids = []
+    payload.issues = ["来源超时"]
+    html = render(payload)
+    assert "本次没有可展示的组合" in html
+    assert extract(html)["issues"] == ["来源超时"]
+
+
+def test_private_note_cannot_damage_structure(payload):
+    payload.stays[0].quote.notes = "1"
+    payload.issues = ["Authorization: Bearer DO_NOT_EXPORT", "31.123456, 121.456789"]
+    html = render(payload)
+    assert "DO_NOT_EXPORT" not in html and "121.456789" not in html
+    data = extract(html)
+    assert data["stays"][0]["quote"]["id"] == "stay1"
+    assert data["generated_at"] == payload.generated_at.isoformat()
+    assert data["selected_id"] == payload.selected_id
+
+
+def test_future_schema_fails_closed(payload):
+    with pytest.raises(ValueError, match="schema_version"):
+        render(payload.model_copy(update={"schema_version": 3}))
+
+
+@pytest.mark.skipif(not NODE, reason="Pure JS interaction tests require Node.js")
+def test_offline_ranking_filter_and_expiry(payload):
+    # Run the same pure code shipped in the report, with no browser or network.
+    html = render(payload)
+    program = script(html).split("(() => {", 1)[0]
+    program += r"""
+const assert = require("node:assert/strict");
+const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const template = data.combinations[0];
+const out = data.transports[0];
+data.transports.push({...out, mode:"rail", quote:{...out.quote,id:"rail"}});
+data.bundles.push({quote:{id:"pack"},out_id:"out1",back_id:"back1",stay_id:"stay1"});
+function add(id, price, time, overrides = {}) {
+    data.combinations.push({...template, id, total_fen:price, out_minutes:time, ...overrides});
+}
+data.combinations = [];
+add("cheap",300000,500);
+add("fast",400000,100,{out_id:"rail"});
+add("match",300000,500);
+add("dominated",300000,550);
+add("worse",310000,500);
+add("pack",340000,300,{bundle_id:"pack"});
+add("missing",null,20,{missing:["缺价"],balance_fen:null});
+add("risk",1,1,{excluded:["已售罄"]});
+add("expired",2,2,{expires_at:"2026-01-01T08:00:00+08:00"});
+const index = comparisonIndex(data);
+const now = Date.parse("2026-12-01T00:00:00Z");
+const get = (filters,locks,w) => index.filter(filters,locks,w,now);
+const before = JSON.stringify(data.combinations);
+let result = get({}, {}, 0);
+assert.equal(result.best.items[0].id,"cheap");
+assert.deepEqual(result.best.frontier.map(c=>c.id),["cheap","match","pack","fast"]);
+assert.equal(result.groups.pending[0].id,"missing");
+assert.equal(result.groups.excluded[0].id,"risk");
+assert.equal(result.groups.expired[0].id,"expired");
+assert.equal(get({}, {back:"back1",stay:"stay1"},1).best.items[0].id,"fast");
+assert.equal(get({out:"rail"},{out:"out1"},0).visible.size,0);
+assert.equal(get({out:"rail"},{},0).best.items[0].id,"fast");
+assert.equal(get({}, {bundle:"pack"},0).visible.size,1);
+assert.equal(get({}, {stay:"stay1"},0).visible.has(index.ids.get("pack")),false);
+assert.equal(get({within:true}, {},0).groups.pending.length,0);
+assert.equal(JSON.stringify(data.combinations),before);
+data.transports[0].quote.expires_at = "2026-11-30T00:00:00Z";
+data.stays[0].refundable = false;
+const reopened = comparisonIndex(data);
+const live = reopened.filter({}, {}, 0, now);
+assert.deepEqual(live.groups.estimated.map(c=>c.id),["pack","fast"]);
+assert.equal(live.groups.expired.some(c=>c.id==="cheap"),true);
+assert.equal(reopened.filter({refundable:true}, {}, 0, now).visible.size,0);
+data.legacy = true;
+assert.equal(comparisonIndex(data).filter({}, {},.5,now).best,null);
+"""
+    subprocess.run(
+        [NODE, "-e", program],
+        input=json.dumps(extract(html)),
+        text=True,
+        capture_output=False,
+        check=True,
+        timeout=15,
+    )

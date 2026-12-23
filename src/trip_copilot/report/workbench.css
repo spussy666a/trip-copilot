@@ -1,0 +1,211 @@
+:root {
+    color-scheme: light;
+    --ink: #142d3a;
+    --muted: #536975;
+    --green: #006858;
+    --line: #dce6e5;
+    --pale: #edf7f2;
+    --warm: #9a4c06;
+    --radius: 19px;
+}
+* {box-sizing: border-box}
+[hidden] {display: none !important}
+body {
+    margin: 0;
+    font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+    background: #f3f6f5;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+h1, h2, p {margin: 0}
+h1 {font-size: clamp(28px, 3vw, 38px); line-height: 1.35; letter-spacing: -.04em}
+h2 {font-size: 18px; letter-spacing: .01em}
+small, .hint, .notice, .stamp {font-size: 13px; color: var(--muted)}
+a, summary {color: var(--green); text-decoration: none; font-weight: 600; cursor: pointer}
+a:hover, summary:hover {text-decoration: underline}
+button, select, textarea, input {font: inherit; color: inherit; accent-color: var(--green)}
+button, select {
+    border: 1px solid #cddeda;
+    background: white;
+    border-radius: 9px;
+    cursor: pointer;
+    min-height: 34px;
+    padding: 5px 11px;
+    font-size: 13px;
+}
+button {color: var(--green); font-weight: 600}
+button:not(:disabled):hover, select:not(:disabled):hover {border-color: var(--green); background: var(--pale)}
+button[aria-pressed=true], button.primary {background: var(--green); border-color: var(--green); color: white}
+button.primary {display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 17px; border-radius: 12px}
+button[aria-pressed=true]:not(:disabled):hover, button.primary:hover {background: #004f43}
+button.quiet {border-color: transparent; padding-inline: 6px}
+button:disabled {cursor: default; opacity: .55}
+input[type=checkbox] {margin: 0; width: 16px; height: 16px; cursor: pointer}
+input[type=range] {cursor: pointer; min-width: 0; width: 100%; margin: 0}
+:focus-visible {outline: 3px solid #4299e0; outline-offset: 3px}
+section, details {scroll-margin-top: 86px}
+details {font-size: 13px; color: var(--muted)}
+details[open] > summary {margin-bottom: 8px}
+.shell {max-width: 1280px; padding-inline: clamp(16px, 4vw, 50px); margin: 0 auto}
+header {position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid var(--line)}
+.bar, .brand, .intro, .heading, .ribbon, .range, footer, #page, .filters, label, .badges {
+    display: flex; align-items: center; gap: 10px;
+}
+.bar {min-height: 70px; gap: 18px}
+.brand {font-size: 20px; font-weight: 750; letter-spacing: -.04em}
+.spacer {flex: 1}
+.tag {
+    display: inline-flex; align-items: center; background: #ddf4e9; color: #006151;
+    font-size: 12px; line-height: 1.6; font-weight: 600; padding: 3px 9px; border-radius: 7px;
+}
+.tag.warn, #mode {background: #fff1d9; color: var(--warm)}
+.tag.blue {background: #e0edff; color: #214b99}
+.intro, .heading, .ribbon, footer {justify-content: space-between}
+.intro {padding-top: 24px; align-items: end}
+.intro p {color: var(--muted); margin-top: 5px; font-size: 15px}
+.stamp {text-align: right}
+.conditions {margin: 7px 0 18px}
+.grid-lines {display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 6px}
+#current {border-radius: var(--radius); overflow: hidden; color: #fff; box-shadow: 0 7px 18px #153b3c12}
+.hero {
+    display: grid; grid-template-columns: 1.25fr 1fr 1.1fr 1fr;
+    background: radial-gradient(ellipse at 100% 140%, #166655, transparent 68%), #103340;
+    padding: 28px 10px; row-gap: 22px;
+}
+.hero > div {
+    display: flex; flex-direction: column; justify-content: space-between; gap: 5px;
+    padding: 0 clamp(14px, 2vw, 30px); color: #b8d5d7; font-size: 13px;
+}
+.hero > div + div {border-left: 1px solid #ffffff2b}
+.hero-head {color: #efffff; font-size: 14px}
+.hero-head span {margin-left: 5px; font-size: 12px; color: #c1dcd9}
+.total, .hero strong {font-weight: 650; font-size: clamp(20px, 2vw, 28px); line-height: 1.35; color: #fff}
+.total {font-size: clamp(34px, 3.4vw, 50px); font-weight: 700; letter-spacing: -.035em; color: #d0ffb7}
+.hero strong.over {color: #ffd290}
+#arrival {font-size: 17px; line-height: 1.85; color: white; white-space: pre-wrap}
+.ribbon {padding: 12px 28px; background: #072b36; color: #d5e8e7; font-size: 13px}
+.ribbon a {color: #c5f5b6; flex-shrink: 0}
+#current:is([data-group=expired], [data-group=excluded]) .ribbon {background: #73372a; color: white}
+.notice {margin: 10px 0 4px}
+#issues {margin-bottom: 15px}
+#issues details[open] {padding: 14px 18px; border-left: 3px solid #f1bf6c; background: #fffaf1}
+.panel {
+    padding: clamp(16px, 2vw, 24px); background: white; border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: 0 3px 9px #14333403;
+}
+#controls {display: flex; align-items: center; gap: 22px; margin: 16px 0; padding-block: 16px}
+.weights {flex: 1; min-width: 190px}
+.weights label {display: inline; font-weight: bold}
+#weight-value {float: right; font-size: 13px; color: var(--green)}
+.range {margin-top: 4px; font-size: 13px; color: var(--muted); white-space: nowrap}
+.filters {gap: 12px; flex-wrap: wrap; font-size: 13px}
+.filters label {gap: 6px; cursor: pointer}
+.layout {display: grid; grid-template-columns: 1.04fr 1fr; align-items: start; gap: 18px}
+.column {display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0,1fr)}
+.layout > .column:has(#itinerary[hidden]) {display: none}
+.heading {flex-wrap: wrap}
+.panel > .heading + .hint {margin-top: 5px}
+.panel > details {margin-top: 14px}
+.segment, .offer {padding: 16px 0; border-top: 1px solid var(--line); margin-top: 12px}
+.segment + .segment, .offer + .offer {margin-top: 0}
+.segment > .heading b {font-size: 15px; display: flex; gap: 10px; align-items: center}
+.segment > .heading b::before {content: ""; width: 10px; height: 10px; border-radius: 50%; border: 3px solid #0a8974}
+[data-part=back] > .heading b::before {border-color: #437ea9}
+[data-part=stay] > .heading b::before {border-radius: 4px; border-color: #bf8234}
+.segment select {
+    display: block; width: 100%; margin: 9px 0 6px; border-radius: 10px; padding: 10px;
+    font-size: 14px; font-weight: 600; text-overflow: ellipsis; color: var(--ink); background: #f6f9f9;
+}
+.segment select:disabled {opacity: 1; cursor: default; -webkit-text-fill-color: var(--ink)}
+.segment .hint, .candidate .hint {margin-top: 3px}
+.station {font-weight: 600; margin: 6px 0; color: #214c65}
+.line-price {display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--green); margin: 5px 0; font-size: 13px}
+.line-price span {color: var(--muted)}
+.alert {background: #fff5e3; padding: 13px 16px; border-radius: 12px; color: #84400e}
+.alert.ok {background: var(--pale); color: var(--green)}
+.alert.danger {background: #fff0ed; color: #a2311a}
+.alert button {margin: 4px}
+#conflict, #diagnosis {margin: 12px 0}
+.reason, .caution {font-size: 13px; margin-top: 4px}
+.caution {color: var(--warm)}
+.charge, #bill-sum {display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 12px; padding: 12px 0; border-bottom: 1px solid var(--line)}
+.charge .hint {grid-column: 1 / -1; font-size: 12px}
+.charge .tag {margin-left: 8px; padding: 1px 6px}
+#bill-sum {color: var(--green); align-items: center; border: none; font-size: 16px}
+#links a {display: inline-block; margin: 6px 12px 0 0}
+textarea {width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px; resize: vertical}
+.candidate {border-radius: 13px; border: 1px solid var(--line); padding: 14px 16px; margin-top: 12px}
+.candidate.chosen {border-color: #2e9a81; background: #f3fbf7; box-shadow: inset 0 0 0 1px #2e9a81}
+.candidate > b {display: block; margin: 6px 0 2px}
+.badges {gap: 4px; flex-wrap: wrap}
+.price {color: #125848; font-size: 15px}
+.foot {margin-top: 8px}
+.foot button:disabled {background: transparent; color: var(--green); opacity: 1; border-color: transparent}
+#scatter {display: block; width: 100%; height: 238px; cursor: crosshair; margin-top: 8px}
+#legend {display: flex; justify-content: center; color: #34647a; font-size: 12px; gap: 12px; flex-wrap: wrap}
+#legend span:nth-child(4) {color: #184cba}
+#legend span:last-child {color: var(--green)}
+#frontier {margin-top: 8px}
+.tabs, #page {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px}
+.tabs button {font-size: 12px; padding: 4px 8px}
+#page {justify-content: center; gap: 12px}
+#sources {margin-top: 18px}
+.source {display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 12px 0}
+.source .hint {flex: 1; min-width: 150px}
+footer {padding: 26px 0; font-size: 13px; color: var(--muted)}
+#toast {position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); padding: 12px 22px; border-radius: 12px; color: white; background: #103340}
+@media(max-width: 1050px) {
+    #controls {flex-wrap: wrap; gap: 10px}
+    .weights {flex-basis: 100%}
+    .hero {grid-template-columns: 1fr 1fr}
+    .hero > div:nth-child(3) {border: none}
+}
+@media(max-width: 800px) {
+    .layout {grid-template-columns: minmax(0,1fr)}
+    .column {display: contents}
+    #itinerary {order: 1}
+    #plot {order: 2}
+    #options {order: 3}
+    #bill {order: 4}
+    #share {order: 5}
+    .bar {gap: 8px; min-height: 62px}
+    .brand {font-size: 16px; gap: 6px}
+    .brand svg {width: 30px}
+    .intro {align-items: start; flex-direction: column; gap: 4px}
+    .stamp {text-align: left; font-size: 12px}
+    .stamp br {display: none}
+    .stamp span {margin-right: 8px}
+    #source-link {display: none}
+    .hero {padding: 18px 2px}
+    .hero > div {font-size: 12px; gap: 4px}
+    .hero-head span {margin: 0; display: block}
+    .ribbon {padding-inline: 16px}
+    #arrival {font-size: 14px}
+    #controls {margin: 12px 0}
+}
+@media(max-width: 510px) {
+    .shell {padding-inline: 12px}
+    .bar {min-height: 54px; gap: 6px}
+    #mode {font-size: 11px; padding: 3px 6px}
+    .brand {font-size: 14px}
+    button.primary {padding: 6px 9px; min-height: 34px; font-size: 12px}
+    button.primary svg {display: none}
+    .filters {gap: 10px}
+    .filters select {padding-inline: 5px}
+    .hero > div {padding-inline: 10px}
+    .hero strong {font-size: 18px}
+    .total {font-size: 30px}
+    #arrival {font-size: 12px}
+    .layout {gap: 12px}
+    .candidate {padding: 12px}
+    #bill-sum {grid-template-columns: minmax(0,1fr)}
+}
+@media print {
+    header {position: static}
+    button, #controls, #options, #plot, #copy, #source-link {display: none !important}
+    .hero, .ribbon {print-color-adjust: exact}
+    body {background: white}
+    .layout {display: block}
+    .segment, .candidate, .charge {break-inside: avoid}
+}

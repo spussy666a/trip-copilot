@@ -1,0 +1,339 @@
+"""Render a self-contained, shareable comparison without the private input snapshot."""
+
+import base64
+import hashlib
+import re
+from functools import cache
+from importlib.resources import files
+from urllib.parse import urlsplit
+
+from pydantic_core import to_json
+
+from ..models import TripReportPayload, parse_fen
+
+# A link is only a starting point for manual verification. Never forward a
+# deep-link payload, a redirect, an arbitrary subdomain, or a booking path.
+_HOMES = {
+    "www.12306.cn",
+    "kyfw.12306.cn",
+    "12306.cn",
+    "fliggy.com",
+    "www.fliggy.com",
+    "hotel.fliggy.com",
+    "sjipiao.fliggy.com",
+    "www.tuniu.com",
+    "tuniu.com",
+    "flight.tuniu.com",
+    "hotel.tuniu.com",
+    "rollinggo.store",
+    "www.rollinggo.store",
+}
+_PUBLIC_PATHS = {
+    ("www.12306.cn", "/index/"),
+    ("www.12306.cn", "/index/index.html"),
+    ("kyfw.12306.cn", "/otn/leftTicket/init"),
+}
+_QUOTE = {
+    "id",
+    "source",
+    "observed_at",
+    "expires_at",
+    "available",
+    "terms",
+    "link",
+    "basis",
+    "unit",
+    "tax_included",
+    "baggage_included",
+    "adults",
+    "rooms",
+    "nights",
+}
+# Positive lists keep new fields private. Only the engine builds bills. Individual
+# offers have a display-only reference so incomplete search prices remain useful.
+_PUBLIC = {
+    "schema_version": True,
+    "demo": True,
+    "legacy": True,
+    "generated_at": True,
+    "query": {
+        "origin",
+        "destination",
+        "depart",
+        "return_date",
+        "checkin",
+        "checkout",
+        "adults",
+        "rooms",
+        "occupancy",
+        "bags_kg",
+        "hotel_area",
+        "timezone",
+        "currency",
+        "out_window",
+        "back_window",
+        "arrive_by",
+        "hotel_by",
+        "budget_fen",
+        "modes",
+        "hard_budget",
+        "refundable_only",
+        "time_weight",
+        "flight_buffer_min",
+        "flight_exit_min",
+        "rail_buffer_min",
+        "rail_exit_min",
+    },
+    "transports": {
+        "__all__": {
+            "quote": _QUOTE,
+            "direction": True,
+            "mode": True,
+            "code": True,
+            "seat": True,
+            "origin": True,
+            "destination": True,
+            "depart_at": True,
+            "arrive_at": True,
+            "included_kg": True,
+            "separate": True,
+        }
+    },
+    "stays": {
+        "__all__": {
+            "quote": _QUOTE,
+            "hotel": True,
+            "room": True,
+            "plan": True,
+            "capacity": True,
+            "bed": True,
+            "window": True,
+            "breakfasts": True,
+            "refundable": True,
+            "cancel_by": True,
+            "confirmed": True,
+            "earliest": True,
+            "hold_until": True,
+            "desk_24h": True,
+            "checkin": True,
+            "checkout": True,
+            "separate": True,
+        }
+    },
+    "bundles": {
+        "__all__": {
+            "quote": _QUOTE,
+            "out_id": True,
+            "back_id": True,
+            "stay_id": True,
+            "stay_confirmed": True,
+            "differences": True,
+            "includes_transfers": True,
+        }
+    },
+    "transfers": {
+        "__all__": {
+            "slot",
+            "minutes",
+            "transport_id",
+            "stay_id",
+            "unit",
+            "cars",
+            "estimated",
+            "source",
+            "observed_at",
+        }
+    },
+    "provider_status": {
+        "__all__": {
+            "status",
+            "reason",
+            "observed_at",
+            "retry_at",
+            "missing_fields",
+            "calls",
+        }
+    },
+    "issues": True,
+    "selected_id": True,
+    "recommended_ids": True,
+}
+_COMBINATION = {
+    "id": True,
+    "out_id": True,
+    "back_id": True,
+    "stay_id": True,
+    "bundle_id": True,
+    "known_fen": True,
+    "estimated_fen": True,
+    "total_fen": True,
+    "balance_fen": True,
+    "missing": True,
+    "warnings": True,
+    "excluded": True,
+    "group": True,
+    "out_minutes": True,
+    "back_minutes": True,
+    "hotel_at": True,
+    "home_at": True,
+    "expires_at": True,
+    "frontier": True,
+    "reasons": True,
+}
+# Scrub accidental credentials and raw URLs in free-form diagnostics as well.
+_PRIVATE_TEXT = re.compile(
+    r"""(?i)(?:https?://|javascript:|data:text/|bearer\s+)[^\s，。]*"""
+    r"""|["']?(?:access[-_]?token|token|api[-_]?key|secret|authorization|password|session(?:_?id)?"""
+    r"""|cookie|order_?id|签名|密钥)["']?\s*[:=]\s*[^\r\n]*"""
+    r"|[-+]?\d{1,3}\.\d{4,}\s*[,，]\s*[-+]?\d{1,3}\.\d{4,}"
+)
+_SCRIPT_ESCAPES = {
+    "<": r"\u003c",
+    ">": r"\u003e",
+    "&": r"\u0026",
+    "\u2028": r"\u2028",
+    "\u2029": r"\u2029",
+}
+
+
+def _safe_link(value: str | None) -> str | None:
+    if not value or not value.isascii() or any(ord(c) <= 32 or c == "\\" for c in value):
+        return None
+    if re.fullmatch(r"https://rollinggo\.cn/pages/hotel/detail/index\?hotelId=[0-9]+", value):
+        return value
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    host = url.netloc.lower()
+    if url.scheme != "https" or host not in _HOMES:
+        return None
+    if url.path not in ("", "/") and (host, url.path) not in _PUBLIC_PATHS:
+        return None
+    return f"https://{host}{url.path or '/'}"
+
+
+def _public_data(payload: TripReportPayload) -> dict:
+    data = payload.model_dump(mode="json", include=_PUBLIC)
+    private = {payload.query.start_location, payload.query.end_location}
+    private.update(s.location for s in payload.stays)
+    for items in (payload.transports, payload.stays, payload.bundles):
+        private.update(item.quote.notes for item in items)
+    # A provider may echo a private field in a diagnostic. Never copy it into
+    # the report. Cache repeated strings across the many identical charge lines.
+    hidden = sorted(private - {""}, key=len, reverse=True)
+
+    @cache
+    def clean(value: str) -> str:
+        for raw in hidden:
+            value = value.replace(raw, "〔已隐去〕")
+        return _PRIVATE_TEXT.sub("〔已隐去〕", value)
+
+    # Do not apply arbitrary user note substrings to timestamps, stable IDs,
+    # enums or other structural fields. A one-character note could corrupt them.
+    text_fields = {
+        "origin",
+        "destination",
+        "hotel_area",
+        "source",
+        "code",
+        "seat",
+        "hotel",
+        "room",
+        "plan",
+        "window",
+        "bed",
+        "terms",
+        "reason",
+        "issues",
+        "differences",
+        "missing_fields",
+    }
+
+    def scrub(obj, field):
+        if isinstance(obj, str):
+            return clean(obj) if field in text_fields else obj
+        if isinstance(obj, list):
+            return [scrub(v, field) for v in obj]
+        if isinstance(obj, dict):
+            return {k: scrub(v, k) for k, v in obj.items()}
+        return obj
+
+    data["provider_status"] = {clean(k): v for k, v in data["provider_status"].items()}
+    for key, value in data.items():
+        if key in ("transports", "stays", "bundles"):
+            for entry, product in zip(value, getattr(payload, key), strict=True):
+                quote = product.quote
+                unit_price = quote.amount_fen
+                if unit_price is None:
+                    unit_price = parse_fen(quote.raw_price)
+                if unit_price is not None:
+                    currency = (
+                        quote.currency
+                        if re.fullmatch("[A-Z]{3}", quote.currency or "")
+                        else "币种待核"
+                    )
+                    entry["quote"]["reference"] = (
+                        f"{unit_price // 100}.{unit_price % 100:02} {currency}"
+                    )
+                link = _safe_link(entry["quote"].pop("link", None))
+                entry.update(scrub(entry, key))
+                if link:
+                    entry["quote"]["link"] = link
+        else:
+            data[key] = scrub(value, key)
+    # Each sale is shared by many combinations. The HTML wire format stores
+    # each sanitized charge once. The view resolves references before ranking.
+    charge_ids = {}
+    catalog = data["charge_catalog"] = []
+    data["combinations"] = []
+    for c in payload.combinations:
+        item = c.model_dump(mode="json", include=_COMBINATION)
+        for key in ("missing", "warnings", "excluded", "reasons"):
+            item[key] = [clean(s) for s in item[key]]
+        item["charge_ids"] = []
+        for charge in c.charges:
+            reference = id(charge)
+            if reference not in charge_ids:
+                charge_ids[reference] = len(catalog)
+                catalog.append(
+                    {
+                        "label": clean(charge.label),
+                        "amount_fen": charge.amount_fen,
+                        "estimated": charge.estimated,
+                        "detail": clean(charge.detail),
+                        "source": clean(charge.source),
+                    }
+                )
+            item["charge_ids"].append(charge_ids[reference])
+        data["combinations"].append(item)
+    return data
+
+
+@cache
+def _template() -> tuple[str, str]:
+    def read(name: str) -> str:
+        return files(__package__).joinpath(name).read_text(encoding="utf-8")
+
+    script = read("ranking.js") + "\n" + read("workbench.js")
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    html = (
+        read("workbench.html")
+        .replace("@@DIGEST@@", digest)
+        .replace("@@STYLE@@", read("workbench.css"))
+        .replace("@@SCRIPT@@", script)
+    )
+    before, after = html.split("@@DATA@@", 1)
+    return before, after
+
+
+def render(payload: TripReportPayload) -> str:
+    """Return UTF-8 HTML text, including only the public subset of the v2 payload."""
+    if payload.schema_version != 2:
+        raise ValueError("schema_version 不支持，请升级报告生成器")
+    before, after = _template()
+    data = to_json(_public_data(payload)).decode("utf-8")
+    # Bulk replacements avoid a Python-level character pass over multi-MB reports.
+    for char, escaped in _SCRIPT_ESCAPES.items():
+        data = data.replace(char, escaped)
+    return "".join((before, data, after))
