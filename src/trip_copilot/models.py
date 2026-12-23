@@ -1,0 +1,304 @@
+"""Version 2. All monetary fields ending in _fen are integer CNY cents."""
+
+import re
+from datetime import date, datetime, time
+from decimal import Decimal
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+CN = ZoneInfo("Asia/Shanghai")
+Fen = Annotated[int, Field(strict=True, ge=0, le=10**12)]
+Count = Annotated[int, Field(strict=True, ge=1, le=99)]
+Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,96}$")]
+Name = Annotated[str, Field(min_length=1, max_length=160)]
+Direction = Literal["out", "back"]
+Mode = Literal["flight", "rail"]
+Slot = Literal["out_start", "out_end", "back_start", "back_end"]
+
+
+def parse_fen(raw: object, currency: str | None = "CNY") -> int | None:
+    if currency != "CNY" or raw is None or isinstance(raw, bool):
+        return None
+    s = str(raw).strip()
+    if s == "免费":
+        return 0
+    if not re.fullmatch(r"(?:¥|￥|CNY)?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d{1,2})?元?", s):
+        return None
+    result = int(Decimal(re.sub(r"[^\d.]", "", s)) * 100)
+    return result if result <= 10**12 else None
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
+
+
+class TripQuery(Record):
+    origin: Name
+    destination: Name
+    depart: date
+    return_date: date
+    checkin: date | None = None
+    checkout: date | None = None
+    timezone: Literal["Asia/Shanghai"] = "Asia/Shanghai"
+    currency: Literal["CNY"] = "CNY"
+    adults: Count = 1
+    rooms: Count = 1
+    occupancy: list[Count] = []
+    bags_kg: list[Annotated[int, Field(strict=True, ge=0, le=100)]] = []
+    hotel_area: str = ""
+    start_location: str = ""
+    end_location: str = ""
+    out_window: str = "00:00-23:59"
+    back_window: str = "00:00-23:59"
+    arrive_by: AwareDatetime | None = None
+    hotel_by: AwareDatetime | None = None
+    budget_fen: Fen | None = None
+    hard_budget: bool = False
+    refundable_only: bool = False
+    modes: list[Mode] = ["flight", "rail"]
+    time_weight: float = Field(default=0.5, ge=0, le=1)
+    flight_buffer_min: int = Field(default=120, ge=90, le=120)
+    rail_buffer_min: int = Field(default=40, ge=0, le=240)
+    flight_exit_min: int = Field(default=30, ge=0, le=240)
+    rail_exit_min: int = Field(default=10, ge=0, le=240)
+
+    @field_validator("out_window", "back_window")
+    @classmethod
+    def check_window(cls, v):
+        if (
+            not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d", v)
+            or v[:5] > v[6:]
+        ):
+            raise ValueError("时窗应为 HH:MM-HH:MM，同一天且起点不晚于终点")
+        return v
+
+    @model_validator(mode="after")
+    def validate_inputs(self):
+        if self.origin == self.destination:
+            raise ValueError("destination 与 origin 不能相同")
+        if self.return_date <= self.depart:
+            raise ValueError("return_date 必须晚于 depart")
+        self.checkin = self.checkin or self.depart
+        self.checkout = self.checkout or self.return_date
+        if not self.depart <= self.checkin < self.checkout <= self.return_date:
+            raise ValueError("checkin / checkout 需在去返之间且连续至少一晚")
+        for name, d, w in (
+            ("arrive_by", self.return_date, self.back_window),
+            ("hotel_by", self.depart, self.out_window),
+        ):
+            limit = getattr(self, name)
+            if limit and limit < datetime.combine(d, time.fromisoformat(w[:5]), CN):
+                raise ValueError(f"{name} 早于出发时窗")
+        if not self.occupancy and self.rooms == 1:
+            self.occupancy = [self.adults]
+        if len(self.occupancy) != self.rooms or sum(self.occupancy) != self.adults:
+            raise ValueError("occupancy 分房人数必须匹配 rooms 和 adults")
+        self.bags_kg = self.bags_kg or [0] * self.adults
+        if len(self.bags_kg) != self.adults:
+            raise ValueError("bags_kg 须逐位填写")
+        if not self.modes or self.hard_budget and self.budget_fen is None:
+            raise ValueError("modes 不能为空，硬预算需 budget_fen")
+        return self
+
+    @property
+    def nights(self) -> int:
+        return (self.checkout - self.checkin).days
+
+
+class Quote(Record):
+    id: Key
+    source: Name
+    observed_at: AwareDatetime
+    expires_at: AwareDatetime | None = None
+    currency: str | None = None
+    raw_price: str | None = None
+    amount_fen: Fen | None = None
+    unit: Literal["person", "group", "room_night", "nightly_average", "first_night", "unknown"] = (
+        "unknown"
+    )
+    basis: Literal["known", "estimate", "lead"] = "lead"
+    tax_included: bool | None = None
+    tax_fen: Fen | None = None  # per quoted unit
+    available: Annotated[int, Field(strict=True, ge=0)] | None = None
+    adults: Count | None = None
+    rooms: Count | None = None
+    nights: Count | None = None
+    baggage_included: bool | None = None
+    baggage_fen: Fen | None = None  # additional amount for entire party
+    link: str | None = None
+    terms: str | None = None
+    notes: str = ""  # private, never exported
+
+    @model_validator(mode="after")
+    def validate_quote(self):
+        if self.expires_at and self.expires_at < self.observed_at:
+            raise ValueError("expires_at 早于 observed_at")
+        if self.raw_price is not None and self.amount_fen is None:
+            self.amount_fen = parse_fen(self.raw_price, self.currency)
+        return self
+
+
+class TransportOffer(Record):
+    quote: Quote
+    direction: Direction
+    mode: Mode
+    code: Name
+    origin: Name
+    destination: Name
+    depart_at: AwareDatetime
+    arrive_at: AwareDatetime
+    seat: str | None = None
+    included_kg: int | None = Field(default=None, ge=0)
+    separate: bool = True
+
+    @model_validator(mode="after")
+    def check_dates(self):
+        if self.arrive_at <= self.depart_at:
+            raise ValueError("arrive_at 必须晚于 depart_at，跨日请填写完整日期")
+        return self
+
+
+class StayOffer(Record):
+    quote: Quote
+    hotel: Name
+    room: str | None = None
+    plan: str | None = None
+    checkin: date | None = None
+    checkout: date | None = None
+    capacity: Count | None = None
+    bed: str | None = None
+    window: str | None = None
+    breakfasts: int | None = Field(default=None, ge=0)
+    refundable: bool | None = None
+    cancel_by: AwareDatetime | None = None
+    confirmed: bool | None = None
+    earliest: AwareDatetime | None = None
+    hold_until: AwareDatetime | None = None
+    desk_24h: bool | None = None
+    nightly_fen: list[Fen] = []  # one price per night per room
+    separate: bool = True
+    location: str = ""  # private address for optional routing
+
+
+class Transfer(Record):
+    slot: Slot
+    transport_id: Key | None = None
+    stay_id: Key | None = None
+    minutes: int | None = Field(default=None, ge=0, le=1440)
+    amount_fen: Fen | None = None
+    unit: Literal["car", "person"] = "car"
+    cars: Count = 1
+    estimated: bool = True
+    source: Name = "手填"
+    observed_at: AwareDatetime | None = None
+
+
+class Bundle(Record):
+    quote: Quote
+    out_id: Key
+    back_id: Key
+    stay_id: Key | None = None  # package if present, round-trip ticket otherwise
+    includes_transfers: list[Slot] = []
+    differences: list[str] = []
+
+
+class ProviderStatus(Record):
+    status: Literal[
+        "ok",
+        "cached",
+        "disabled",
+        "timeout",
+        "limited",
+        "empty",
+        "error",
+        "invalid",
+        "expired",
+        "unauthorized",
+        "partial",
+    ]
+    reason: str = ""
+    observed_at: AwareDatetime | None = None
+    retry_at: AwareDatetime | None = None
+    missing_fields: list[str] = []
+    calls: int = Field(default=0, ge=0)
+
+
+class Snapshot(Record):
+    schema_version: Literal[2] = 2
+    query: TripQuery
+    demo: bool = False
+    legacy: bool = False
+    transports: list[TransportOffer] = []
+    stays: list[StayOffer] = []
+    transfers: list[Transfer] = []
+    bundles: list[Bundle] = []
+    provider_status: dict[str, ProviderStatus] = {}
+
+    @model_validator(mode="after")
+    def validate_coverage(self):
+        ids = [x.quote.id for x in self.transports + self.stays + self.bundles]
+        if len(ids) != len(set(ids)):
+            raise ValueError("quote.id 必须唯一")
+        dirs = {t.quote.id: t.direction for t in self.transports}
+        rooms = {s.quote.id for s in self.stays}
+        for b in self.bundles:
+            if (
+                dirs.get(b.out_id) != "out"
+                or dirs.get(b.back_id) != "back"
+                or b.stay_id is not None
+                and b.stay_id not in rooms
+            ):
+                raise ValueError("bundles 引用不存在或方向不符")
+        seen = set()
+        for t in self.transfers:
+            if (t.transport_id and dirs.get(t.transport_id) != t.slot.split("_")[0]) or (
+                t.stay_id and t.stay_id not in rooms
+            ):
+                raise ValueError("transfers 引用不存在或方向不符")
+            slot = (t.slot, t.transport_id, t.stay_id)
+            if slot in seen:
+                raise ValueError("transfers 存在重复覆盖")
+            seen.add(slot)
+        return self
+
+
+class Charge(Record):
+    label: str
+    amount_fen: Fen
+    estimated: bool = False
+    detail: str = ""
+    source: str = ""
+
+
+class Combination(Record):
+    id: str
+    out_id: str | None = None
+    back_id: str | None = None
+    stay_id: str | None = None
+    bundle_id: str | None = None
+    charges: list[Charge] = []
+    known_fen: Fen = 0
+    estimated_fen: Fen = 0
+    total_fen: Fen | None = None
+    balance_fen: int | None = None
+    missing: list[str] = []
+    warnings: list[str] = []
+    excluded: list[str] = []
+    group: Literal["complete", "estimated", "pending", "excluded"] = "pending"
+    out_minutes: int | None = None
+    back_minutes: int | None = None
+    hotel_at: AwareDatetime | None = None
+    home_at: AwareDatetime | None = None
+    expires_at: AwareDatetime | None = None
+    frontier: bool = False
+    reasons: list[str] = []
+
+
+class TripReportPayload(Snapshot):
+    generated_at: AwareDatetime
+    combinations: list[Combination] = []
+    recommended_ids: list[str] = []
+    issues: list[str] = []
+    selected_id: str | None = None

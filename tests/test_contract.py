@@ -1,0 +1,39 @@
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from trip_copilot.cli import app
+from trip_copilot.inputs import read_snapshot
+from trip_copilot.models import Snapshot, parse_fen
+
+SAMPLE = Path("tests/fixtures/sha-ctu-weekend.json")
+
+
+def test_contract():
+    s = read_snapshot(SAMPLE, dict(budget_fen=420000), True)
+    assert s.query.budget_fen == 420000 and s.query.nights == 2
+    assert Snapshot.model_validate_json(s.model_dump_json()) == s
+    assert parse_fen("￥1,004.10") == 100410
+    assert parse_fen("免费") == 0 and parse_fen("") is None and parse_fen("50", None) is None
+
+
+def test_legacy():
+    s = read_snapshot(Path("docs/demo/workbench-preview.html"), {})
+    assert s.legacy and s.demo and len(s.transports) * len(s.stays) == 20
+    assert all(t.direction == "out" for t in s.transports) and len(s.provider_status) == 6
+
+
+@pytest.mark.parametrize(
+    "args,field",
+    [
+        (["--adults", "3"], "occupancy"),
+        (["--return", "2026-02-01"], "return_date"),
+        (["--offline", "--mock"], "--offline"),
+        (["--out-window", "25:20-25:30"], "out_window"),
+        (["--arrive-by", "2027-01-10T20:00"], "arrive_by"),
+    ],
+)
+def test_invalid(args, field):
+    result = CliRunner().invoke(app, ["plan", "--input", str(SAMPLE), *args])
+    assert result.exit_code == 2 and field in result.output
