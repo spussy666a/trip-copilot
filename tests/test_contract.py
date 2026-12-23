@@ -11,6 +11,10 @@ SAMPLE = Path("tests/fixtures/sha-ctu-weekend.json")
 
 
 def test_contract():
+    with pytest.raises(ValueError, match="origin"):
+        read_snapshot(SAMPLE, {"origin": "北京"})
+    with pytest.raises(ValueError, match="hotel_area"):
+        read_snapshot(SAMPLE, {"hotel_area": "陆家嘴"})
     s = read_snapshot(SAMPLE, dict(budget_fen=420000), True)
     assert s.query.budget_fen == 420000 and s.query.nights == 2
     assert Snapshot.model_validate_json(s.model_dump_json()) == s

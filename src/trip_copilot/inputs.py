@@ -97,8 +97,13 @@ def read_snapshot(path: Path | None, overrides: dict, mock: bool = False) -> Sna
     if not isinstance(raw.get("query", {}), dict):
         raise ValueError("query 必须为对象")
     query = raw.get("query", {})
+    bound = any(raw.get(k) for k in ("transports", "stays", "transfers", "bundles"))
     for k, v in overrides.items():
         if v is not None:
+            if bound and k in {"origin", "destination"} and v != query.get(k):
+                raise ValueError(f"{k} 与快照绑定的路线不同，请另用不含旧报价的输入重新查询")
+            if k == "hotel_area" and raw.get("stays") and v != query.get(k, ""):
+                raise ValueError("hotel_area 与快照住宿区域不符，请先移除原有住宿报价")
             query[k] = v
     raw["query"] = query
     if mock and not raw.get("demo"):

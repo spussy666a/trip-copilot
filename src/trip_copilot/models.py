@@ -147,6 +147,8 @@ class TransportOffer(Record):
     code: Name
     origin: Name
     destination: Name
+    origin_city: Name | None = None
+    destination_city: Name | None = None
     depart_at: AwareDatetime
     arrive_at: AwareDatetime
     seat: str | None = None
@@ -163,6 +165,7 @@ class TransportOffer(Record):
 class StayOffer(Record):
     quote: Quote
     hotel: Name
+    city: Name | None = None
     room: str | None = None
     plan: str | None = None
     checkin: date | None = None
@@ -238,6 +241,14 @@ class Snapshot(Record):
 
     @model_validator(mode="after")
     def validate_coverage(self):
+        for t in self.transports:
+            start, end = self.query.origin, self.query.destination
+            if t.direction == "back":
+                start, end = end, start
+            if t.origin_city not in (None, start) or t.destination_city not in (None, end):
+                raise ValueError("transports 站点所在城市与查询方向不一致")
+        if any(s.city not in (None, self.query.destination) for s in self.stays):
+            raise ValueError("stays.city 与目的地不一致")
         ids = [x.quote.id for x in self.transports + self.stays + self.bundles]
         if len(ids) != len(set(ids)):
             raise ValueError("quote.id 必须唯一")
