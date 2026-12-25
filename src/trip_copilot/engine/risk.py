@@ -125,6 +125,8 @@ def check_room(query: TripQuery, stay: StayOffer, now: datetime, *, package: boo
         risk.verify("具体房型或价计划不明")
     if query.room_type and stay.room and query.room_type not in stay.room:
         risk.excluded.append("房型与指定条件不符")
+    if stay.hold_uncertain:
+        risk.verify("留房截止时间冲突或日期不明，请向酒店确认")
     if stay.earliest and stay.earliest.astimezone(CN).date() > query.checkout:
         risk.excluded.append("最早入住时间已超过退房日期")
     if (stay.checkin and stay.checkin != query.checkin) or (
@@ -144,6 +146,8 @@ def check_room(query: TripQuery, stay: StayOffer, now: datetime, *, package: boo
         if query.refundable_only:
             risk.verify("套餐是否可退须单独核对")
         return risk
+    if stay.cancellation_conflict:
+        risk.verify("住宿退改条款冲突")
     if stay.refundable is False or (stay.cancel_by is not None and stay.cancel_by <= now):
         message = "住宿不可退" if stay.refundable is False else "住宿免费取消截止时间已过"
         if query.refundable_only:

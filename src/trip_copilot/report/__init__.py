@@ -102,6 +102,7 @@ _PUBLIC = {
             "depart_at": True,
             "arrive_at": True,
             "included_kg": True,
+            "purchase_condition": True,
             "separate": True,
         }
     },
@@ -371,6 +372,7 @@ def _public_data(payload: TripReportPayload) -> dict:
         "window",
         "bed",
         "terms",
+        "purchase_condition",
         "desk_source",
         "reason",
         "issues",

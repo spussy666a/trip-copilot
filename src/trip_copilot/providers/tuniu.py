@@ -1,12 +1,22 @@
 """Tuniu domestic one-way fares and optional hotel fallback."""
 
 import re
+from collections import deque
 from time import monotonic
 
+from ..engine.pricing import price_product
 from ..models import StayOffer, TransportOffer, parse_fen
+from ..resolver import unknown_evidence
 from . import base
 from .base import Page, Runner, count, currency, local, matches, route, rows
-from .rollinggo_mcp import hotel_details, rate_fields, room_fields
+from .rollinggo_mcp import (
+    cancellation,
+    hotel_context,
+    hotel_details,
+    rate_fields,
+    room_fields,
+    unique_rates,
+)
 
 SEATS = {
     "edz": "二等座",
@@ -41,15 +51,8 @@ def _flight(page: Page, data, flight, cabin, q, direction, detail):
     unit_currency = currency(data, flight, cabin, default="CNY")
     tax = parse_fen(cabin.get("totalTax"), unit_currency)
     available = count(cabin.get("remainingSeats"))
-    terms = " · ".join(
-        x
-        for x in (
-            cabin.get("buyCondition"),
-            cabin.get("refundChangeRule"),
-            cabin.get("baggageInfo"),
-        )
-        if x
-    )
+    terms = cabin.get("refundChangeRule")
+    allowance = int(kg[1]) if kg else None
     identity = (
         "flight",
         direction,
@@ -74,7 +77,8 @@ def _flight(page: Page, data, flight, cabin, q, direction, detail):
         tax_included=cabin.get("taxIncluded", False),
         tax_fen=tax,
         available=available,
-        terms=terms if cabin.get("refundChangeRule") else None,
+        terms=None if unknown_evidence(terms) else terms,
+        baggage_included=allowance > 0 if allowance is not None else None,
     )
     offer = TransportOffer(
         quote=quote,
@@ -86,7 +90,8 @@ def _flight(page: Page, data, flight, cabin, q, direction, detail):
         seat=seat,
         depart_at=dep,
         arrive_at=local(flight["arrivalTime"]),
-        included_kg=int(kg[1]) if kg else None,
+        included_kg=allowance,
+        purchase_condition=cabin.get("buyCondition"),
         origin_gcj02=flight.get("departureGcj02"),
         destination_gcj02=flight.get("arrivalGcj02"),
     )
@@ -213,7 +218,9 @@ def hotel_detail(page, data, q, hotel_id):
     ):
         raise ValueError("酒店不匹配")
 
-    def parse(room, plan):
+    rates = []
+
+    def identify(room, plan):
         identity = (
             "hotel",
             hotel_id,
@@ -222,7 +229,10 @@ def hotel_detail(page, data, q, hotel_id):
             room["roomTypeId"],
             plan["vendorRatePlanId"],
         )
-        terms = plan.get("cancelDesc")
+        rates.append((room, plan, identity))
+
+    def parse(room, plan, identity):
+        terms, can_cancel, conflict = cancellation(data, room, plan)
         price = plan.get("totalPrice", plan.get("rmbPrices"))
         if not isinstance(price, (str, int, float)) or isinstance(price, bool):
             price = None
@@ -244,19 +254,23 @@ def hotel_detail(page, data, q, hotel_id):
                 hotel=data["hotelName"],
                 room=room["roomTypeName"],
                 plan=plan["ratePlanName"],
+                refundable=can_cancel,
+                cancellation_conflict=conflict,
                 **room_fields(data, room, plan, q, "tuniu"),
             )
         )
 
     def room_plans(room):
-        page.add_rows(rows(room, "ratePlans"), lambda plan: parse(room, plan))
+        plans = rows(room, "ratePlans")
+        info = {k: v for k, v in room.items() if k != "ratePlans"}
+        page.add_rows(plans, lambda plan: identify(info, plan))
 
     page.add_rows(rows(data, "roomTypes"), room_plans)
+    unique_rates(page, rates, parse)
 
 
-async def flight_details(run, direction, candidates, args):
+def _ranked(q, direction, candidates, args):
     # Break ties deterministically. At neutral preference an hour saved offsets 60 yuan.
-    q = run.query
     first = min(o.arrive_at for o in candidates)
 
     def priority(offer):
@@ -271,26 +285,36 @@ async def flight_details(run, direction, candidates, args):
 
     seen = set()
     for best in sorted(candidates, key=priority):
-        if best.code in seen:
+        if best.code not in seen:
+            seen.add(best.code)
+            yield direction, best, args, len(seen)
+
+
+async def flight_details(run, selected):
+    """Give each direction its first try before spending quota on fallbacks."""
+    q = run.query
+    queues = deque(_ranked(q, *leg) for leg in selected)
+    while queues:
+        queue = queues.popleft()
+        entry = next(queue, None)
+        if entry is None:
             continue
-        if (
-            seen
-            and not run.offline
-            and (run.blocked or monotonic() >= run.started + base.TOTAL_SECONDS)
-        ):
+        direction, best, args, rank = entry
+        if monotonic() >= run.started + base.TOTAL_SECONDS:
             status = run.status["tuniu.flight." + direction]
             status.possibly_truncated = True
-            status.reason = run.blocked.reason if run.blocked else "详情超时，未继续递补"
-            break
-        seen.add(best.code)
-        name = f"flight.{direction}.detail" + (f".{len(seen)}" if len(seen) > 1 else "")
+            status.reason = "详情超时，未继续递补"
+            continue
+        name = f"flight.{direction}.detail" + (f".{rank}" if rank > 1 else "")
+        # Runner reads fresh cache entries before checking the account block.
         page = await run.request(
             name,
             "multiCabinDetails",
             {**args, "flightNo": best.code},
-            lambda p, d, candidate=best: flights(p, d, q, direction, candidate),
+            lambda p, d: flights(p, d, q, direction, best),
             detail=True,
             context=(
+                "flight-terms-v2",
                 best.origin,
                 best.destination,
                 best.depart_at.isoformat(),
@@ -298,21 +322,21 @@ async def flight_details(run, direction, candidates, args):
             ),
         )
         status = run.status["tuniu." + name]
-        label = "首选" if len(seen) == 1 else "递补"
+        label = "首选" if rank == 1 else "递补"
         status.reason = " · ".join(filter(None, (label + " " + best.code, status.reason)))
         if (
             page
             and status.status != "expired"
             and any(
                 o.quote.basis == "known"
-                and o.quote.amount_fen is not None
-                and (o.quote.tax_included is True or o.quote.tax_fen is not None)
                 and o.quote.available is not None
                 and o.quote.available >= q.adults
+                and not price_product(q, o).missing
                 for o in page.offers
             )
         ):
-            break
+            continue
+        queues.append(queue)
         if page and page.offers:
             status.reason += " · 同舱含税价格或库存不足，未确认可用详情"
 
@@ -348,8 +372,7 @@ async def collect(run: Runner):
                 if candidates:
                     selected.append((direction, candidates, args))
 
-    for direction, candidates, args in selected:
-        await flight_details(run, direction, candidates, args)
+    await flight_details(run, selected)
 
     dates = {
         "checkIn": str(q.checkin),
@@ -361,7 +384,12 @@ async def collect(run: Runner):
     if q.hotel_area:
         search["poiName"] = q.hotel_area
     page = await run.request(
-        "hotel", "tuniuHotelSearch", search, lambda p, d: hotels(p, d, q), hotel=True
+        "hotel",
+        "tuniuHotelSearch",
+        search,
+        lambda p, d: hotels(p, d, q),
+        hotel=True,
+        context=hotel_context(q),
     )
     await hotel_details(
         run,

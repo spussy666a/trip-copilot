@@ -1,41 +1,104 @@
 """Mainland redirect mode. No price lock, booking, or order tools."""
 
-from datetime import datetime, time
+import re
+from datetime import datetime, time, timedelta
 from time import monotonic
 
-from ..models import CN, ProviderStatus, StayOffer, parse_fen
+from ..cache import digest
+from ..models import CN, DEFAULT_HOTEL_TOP_K, ProviderStatus, StayOffer, parse_fen
 from . import base
 from .base import Runner, count, currency, local, refundable, rows
 
 
-def _time(value, day):
+def _time(value, day, *, hold=False, earliest=None):
+    """Anchor short hotel times in their stated zone before converting to China time."""
     if not value:
         return None
-    if len(value) >= 16:
+    if re.match(r"^\d{4}-\d{2}-\d{2}[T ]", value):
         return local(value)
-    return datetime.combine(day, time.fromisoformat(value), CN)
+    if not re.match(r"^\d{2}:\d{2}", value):
+        raise ValueError("日期或时刻不明")
+    clock = time.fromisoformat(value)
+    at = datetime.combine(day, clock, clock.tzinfo or CN).astimezone(CN)
+    if hold and at.date() == day:
+        if at.hour < 6 and (not earliest or at < earliest):
+            at += timedelta(days=1)
+        elif earliest and at < earliest:
+            raise ValueError("留房日期不明")
+    return at
+
+
+def _values(levels, *keys):
+    for level in levels:
+        for fields in (level, level.get("policies") or {}):
+            for key in keys:
+                value = fields.get(key)
+                if isinstance(value, str):
+                    value = value.strip()
+                if value is not None and value != "":
+                    yield value
+
+
+def _policy(data, room, plan, day):
+    levels = (data, room, plan)
+    earliest = None
+    for raw in _values(reversed(levels), "earliest", "checkInTime"):
+        try:
+            earliest = _time(raw, day)
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if earliest is not None:
+            break
+    deadlines = set()
+    uncertain = False
+    for raw in _values(levels, "hold_until", "holdUntil"):
+        try:
+            at = _time(raw, day, hold=True, earliest=earliest)
+        except (ValueError, TypeError, OverflowError):
+            at = None
+        if at is None:
+            uncertain = True
+        else:
+            deadlines.add(at)
+    # Keep the strictest explicit limit even if another level claims a later hold.
+    return dict(
+        earliest=earliest,
+        hold_until=min(deadlines, default=None),
+        hold_uncertain=uncertain or len(deadlines) > 1,
+    )
+
+
+def cancellation(data, room, plan):
+    terms = set(_values((data, room, plan), "cancelPolicy", "cancelDesc"))
+    if len(terms) <= 1:
+        text = next(iter(terms), None)
+        return text, refundable(text), False
+    if any(refundable(text) is False for text in terms):
+        return "退改信息冲突，按不可取消处理", False, True
+    return "退改信息冲突，须核实", None, True
 
 
 def room_fields(data, room, plan, q, source):
     """Only explicit hotel policy evidence can resolve a late arrival."""
-    policy = {**data, **(data.get("policies") or {}), **room, **plan}
-    desk = policy.get("desk_24h", policy.get("desk24h"))
-    request = policy.get("isOnRequest")
-    window = policy.get("hasWindow")
+    levels = (plan, room, data)
+
+    def first(*keys):
+        return next(_values(levels, *keys), None)
+
+    desks = list(_values(levels, "desk_24h", "desk24h"))
+    desk = desks[0] if desks and all(x is desks[0] for x in desks) else None
+    request = first("isOnRequest")
+    window = first("hasWindow")
     return dict(
-        capacity=count(policy.get("maxOccupancy")),
-        bed=policy.get("bedTypeDescription") or policy.get("bedType"),
-        window=("有窗" if window else "无窗")
-        if isinstance(window, bool)
-        else policy.get("roomWindow"),
-        breakfasts=count(plan.get("mealAmount", plan.get("breakfasts"))),
-        refundable=refundable(plan.get("cancelPolicy") or plan.get("cancelDesc")),
+        capacity=count(first("maxOccupancy")),
+        bed=first("bedTypeDescription", "bedType"),
+        window=("有窗" if window else "无窗") if isinstance(window, bool) else first("roomWindow"),
+        breakfasts=count(first("mealAmount", "breakfasts")),
         cancel_by=local(plan["cancelBy"]) if plan.get("cancelBy") else None,
         confirmed=not request if isinstance(request, bool) else None,
         checkin=q.checkin,
         checkout=q.checkout,
-        earliest=_time(policy.get("earliest", policy.get("checkInTime")), q.checkin),
-        hold_until=_time(policy.get("hold_until", policy.get("holdUntil")), q.checkin),
+        **_policy(data, room, plan, q.checkin),
         desk_24h=desk if isinstance(desk, bool) else None,
         desk_source=source if isinstance(desk, bool) else None,
         property_key=data.get("propertyKey"),
@@ -43,7 +106,38 @@ def room_fields(data, room, plan, q, source):
     )
 
 
-def rate_fields(data, room, plan, q, *, average=False):
+def hotel_context(q):
+    return None if q.hotel_top_k == DEFAULT_HOTEL_TOP_K else ("top-k", q.hotel_top_k)
+
+
+def unique_rates(page, rates, parse):
+    """Decide duplicates before parsing, so even conflicting raw counts stay visible."""
+    unique = {}
+    conflicts = set()
+
+    def collect(row):
+        room, plan, identity = row
+        seller = tuple(plan.get(k, room.get(k)) for k in ("vendorId", "supplierId", "sellerId"))
+        if any(x is not None for x in seller):
+            identity = (*identity, seller)
+        key = digest(identity)
+        previous = unique.get(key)
+        if previous is None:
+            unique[key] = (room, plan, identity)
+        elif digest(*previous[:2]) != digest(room, plan):
+            conflicts.add(key)
+
+    page.add_rows(rates, collect)
+    if conflicts:
+        page.skipped += len(conflicts)
+        page.reason = "同一价计划有冲突，已跳过"
+    page.add_rows(
+        (row for key, row in unique.items() if key not in conflicts),
+        lambda row: parse(*row),
+    )
+
+
+def rate_fields(data, room, plan, q, *, per_room=False, average=False):
     """A nightly average is never a guaranteed total, even when tax is included."""
     levels = (data, room, plan)
     flags = [
@@ -79,6 +173,21 @@ def rate_fields(data, room, plan, q, *, average=False):
         "adults": q.adults,
         "adultNum": q.adults,
     }
+    if per_room:
+        if not q.occupancy or len(set(q.occupancy)) != 1:
+            return fields
+        levels = tuple(
+            part for level in levels for part in (level, level.get("occupancyParam") or {})
+        )
+        # The request and response both describe adults per room. Never use a
+        # mismatching echo as evidence for the requested party.
+        keys = ("adultCount", "adultNum", "adults")
+        adults = {count(level[k]) for level in levels for k in keys if k in level}
+        if adults and adults != {q.occupancy[0]}:
+            if len(adults) == 1 and (actual := adults.pop()) and 0 < actual * q.rooms <= 99:
+                fields["adults"] = actual * q.rooms
+            return fields
+        expected.update(dict.fromkeys(keys, q.occupancy[0]))
     if any(str(level[k]) != str(v) for level in levels for k, v in expected.items() if k in level):
         return fields
     covered = any(
@@ -120,22 +229,23 @@ async def hotel_details(run, page, tool, params, parse):
     if len(selected) < len(ids):
         reasons.append(f"按 Top-K 仅查前 {len(selected)} 家，共 {len(ids)} 家")
     for i, hotel_id in enumerate(selected):
-        if not run.offline and (run.blocked or monotonic() >= run.started + base.TOTAL_SECONDS):
-            reasons.append(
-                f"{run.blocked.reason if run.blocked else '详情超时'}，剩余 {len(selected) - i} 家未查"
-            )
+        if monotonic() >= run.started + base.TOTAL_SECONDS:
+            reasons.append(f"详情超时，剩余 {len(selected) - i} 家未查")
             break
         name = "hotel.detail" + (f".{i + 1}" if i else "")
-        await run.request(
+        # A blocked account can still read an unexpired page without reserving quota.
+        detail = await run.request(
             name,
             tool,
             params(hotel_id),
             lambda p, d, hid=hotel_id: parse(p, d, run.query, hid),
             hotel=True,
             detail=True,
+            context=("hotel-rates-v2", run.query.hotel_top_k),
         )
         status = run.status[f"{run.provider}.{name}"]
-        status.reason = " · ".join(filter(None, (f"第 {i + 1} 家", status.reason)))
+        conflict = detail.reason if detail and detail.skipped else ""
+        status.reason = " · ".join(filter(None, (f"第 {i + 1} 家", status.reason, conflict)))
         if status.status in ("limited", "timeout", "unauthorized"):
             reasons.append(f"第 {i + 1} 家详情未取得")
     if reasons:
@@ -198,23 +308,29 @@ def detail(page, data, q, hotel_id):
     ):
         raise ValueError("酒店或日期不匹配")
 
-    def parse(plan):
-        info = plan.get("roomInfo") or {}
+    rates = []
+
+    def identify(plan):
+        room = plan.get("roomNameCn") or plan["roomName"]
+        identity = ("hotel", hotel_id, str(q.checkin), str(q.checkout), plan["ratePlanId"], room)
+        rates.append((plan.get("roomInfo") or {}, plan, identity))
+
+    def parse(info, plan, identity):
         room = plan.get("roomNameCn") or plan["roomName"]
         average = "totalPrice" not in plan and "averagePrice" in plan
         price = plan.get("averagePrice") if average else plan.get("totalPrice")
         unit_currency = currency(data, info, plan)
-        fields = rate_fields(data, info, plan, q, average=average)
+        fields = rate_fields(data, info, plan, q, per_room=True, average=average)
         if parse_fen(price, unit_currency) is None:
             fields["basis"] = "lead"
-        identity = ("hotel", hotel_id, str(q.checkin), str(q.checkout), plan["ratePlanId"], room)
+        terms, can_cancel, conflict = cancellation(data, info, plan)
         quote = page.quote(
             "rollinggo",
             identity,
             price,
             currency=unit_currency,
             **fields,
-            terms=plan.get("cancelPolicy"),
+            terms=terms,
             link=_link(data),
         )
         page.offers.append(
@@ -223,11 +339,14 @@ def detail(page, data, q, hotel_id):
                 hotel=data["name"],
                 room=room,
                 plan=plan["ratePlanName"],
+                refundable=can_cancel,
+                cancellation_conflict=conflict,
                 **room_fields(data, info, plan, q, "rollinggo"),
             )
         )
 
-    page.add_rows(rows(data, "roomRatePlans"), parse)
+    page.add_rows(rows(data, "roomRatePlans"), identify)
+    unique_rates(page, rates, parse)
 
 
 async def collect(run: Runner):
@@ -249,7 +368,12 @@ async def collect(run: Runner):
         },
     }
     page = await run.request(
-        "hotel", "searchHotels", args, lambda p, d: hotels(p, d, q), hotel=True
+        "hotel",
+        "searchHotels",
+        args,
+        lambda p, d: hotels(p, d, q),
+        hotel=True,
+        context=hotel_context(q),
     )
 
     def params(hotel_id):

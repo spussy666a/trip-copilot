@@ -148,7 +148,13 @@
         ];
     }
     function flightInfo(t) {
-        return join([t.included_kg != null && "行李 " + t.included_kg + " kg",
+        const allowance = t.included_kg == null ? "额度待核实" : t.included_kg + " kg";
+        const bags = t.mode === "flight" && join([
+            t.quote.baggage_included == null ? "托运行李是否包含待核实"
+                : yes(t.quote.baggage_included, "含托运行李", "不含托运行李"),
+            allowance
+        ]);
+        return join([bags, t.purchase_condition,
             "票面 " + minutes(journey(t)), "提前 " + query[t.mode + "_buffer_min"] + " 分",
             "出站 " + query[t.mode + "_exit_min"] + " 分"]);
     }
@@ -427,6 +433,10 @@
                 title.append(node("b", q.source), node("strong", amount == null ? "待核价" : money(amount)));
                 side.append(title);
                 note(side, "采集 " + date(q.observed_at,true));
+                const coverage = [q.adults == null ? "人数待核实" : q.adults + " 人"];
+                if (item.hotel) coverage.push(q.rooms == null ? "间数待核实" : q.rooms + " 间",
+                    q.nights == null ? "晚数待核实" : q.nights + " 晚");
+                note(side, "报价覆盖 " + join(coverage));
                 if (item.hotel) {
                     note(side, room(item));
                     for (const line of roomInfo(item)) note(side, line);

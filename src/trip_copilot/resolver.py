@@ -4,7 +4,7 @@ import unicodedata
 from collections import defaultdict
 from itertools import combinations
 
-from .models import Snapshot, StayOffer, TransportOffer
+from .models import Snapshot, StayOffer, TransportOffer, property_id
 
 
 def merge(snapshot: Snapshot, offers: list[StayOffer | TransportOffer]) -> None:
@@ -29,6 +29,26 @@ def normalized(value):
     return " ".join(unicodedata.normalize("NFKC", value or "").casefold().split())
 
 
+def unknown_evidence(value):
+    return value is None or (
+        isinstance(value, str)
+        and normalized(value)
+        in {
+            "",
+            "未知",
+            "待核实",
+            "不详",
+            "unknown",
+            "n/a",
+            "-",
+            "待确认",
+            "未提供",
+            "null",
+            "暂无",
+        }
+    )
+
+
 def comparison_pairs(snapshot):
     groups = defaultdict(list)
     for t in snapshot.transports:
@@ -43,19 +63,39 @@ def comparison_pairs(snapshot):
                 t.arrive_at,
             )
             groups[key].append(t)
-    for stay in snapshot.stays:
-        if stay.separate and stay.room:
-            groups[("stay", normalized(stay.hotel), normalized(stay.room))].append(stay)
     for group in groups.values():
         for a, b in combinations(group, 2):
             if normalized(a.quote.source) != normalized(b.quote.source):
                 yield a, b
 
+    stays = [s for s in snapshot.stays if s.separate and s.room]
+    if len({normalized(s.quote.source) for s in stays}) < 2:
+        return
+    # A matching name can show a side-by-side warning, never prove a match.
+    # Index by branch as well so aliases and different room types still meet.
+    branches = defaultdict(list)
+    for stay in stays:
+        keys = [("name", normalized(stay.hotel))]
+        if key := property_id(stay.property_key):
+            keys.append(("registry", key))
+        if stay.gcj02:
+            keys.append(("coordinates", stay.gcj02))
+        seen = set()
+        for key in keys:
+            for other in branches[key]:
+                if other.quote.id in seen:
+                    continue
+                seen.add(other.quote.id)
+                if normalized(other.quote.source) != normalized(stay.quote.source):
+                    yield other, stay
+            branches[key].append(stay)
+
 
 def same_property(a: StayOffer, b: StayOffer) -> bool:
     # Vendor-local IDs and similar hotel names alone do not identify a branch.
-    if a.property_key and b.property_key and a.property_key != b.property_key:
+    left, right = property_id(a.property_key), property_id(b.property_key)
+    if left and right and left != right:
         return False
     if a.gcj02 and b.gcj02:
         return a.gcj02 == b.gcj02
-    return bool(a.property_key and a.property_key == b.property_key)
+    return bool(left and left == right)

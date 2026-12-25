@@ -9,6 +9,12 @@ from time import time
 
 
 def digest(*parts) -> str:
+    # Runner hashes the full v2 query before it knows the capability. Keep the
+    # search policy in the hotel request context, outside the shared R1 key.
+    if len(parts) == 3 and parts[0] == "v2" and isinstance(parts[2], dict):
+        query = parts[2].copy()
+        query.pop("hotel_top_k", None)
+        parts = (*parts[:2], query)
     return sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

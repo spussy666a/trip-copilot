@@ -95,7 +95,10 @@ def test_missing_or_different_rights(field, value):
     target = room.quote if field.startswith("quote.") else room
     setattr(target, field.split(".")[-1], value)
     result = compare_cross_platform(s, NOW)
-    assert all(p["delta_fen"] is None for p in result if p["left"] == "stay1")
+    (pair,) = [p for p in result if p["left"] == "stay1"]
+    assert pair["delta_fen"] is None and pair["differences"]
+    if field == "room":
+        assert "房型" in pair["differences"]
 
 
 @pytest.mark.parametrize(
@@ -123,9 +126,12 @@ def test_transport_identity_and_eligibility(field, value):
     ticket = s.transports[-1]
     target = ticket.quote if field.startswith("quote.") else ticket
     setattr(target, field.split(".")[-1], value)
-    assert all(
-        p["delta_fen"] is None for p in compare_cross_platform(s, NOW) if p["left"] == "out1"
-    )
+    pairs = [p for p in compare_cross_platform(s, NOW) if p["left"] == "out1"]
+    if field in {"code", "origin", "destination", "arrive_at", "depart_at"}:
+        assert pairs == []
+    else:
+        (pair,) = pairs
+        assert pair["delta_fen"] is None and pair["differences"]
 
 
 def test_coordinates_and_different_sellers():
@@ -256,3 +262,74 @@ def test_plain_text_still_respects_private_notes_per_report():
     assert exported(s)[1]["stays"][0]["quote"]["terms"] == "〔已隐去〕"
     quote.notes = ""
     assert exported(s)[1]["stays"][0]["quote"]["terms"] == "核对房型"
+
+
+def test_different_room_types_keep_comparison_without_savings():
+    s = matched()
+    s.transports.pop()
+    s.stays[1].room = "街景双床房"
+    s.stays[1].bed = "双床"
+    for _ in range(2):
+        _, data = exported(s)
+        (pair,) = data["comparisons"]
+        assert pair["delta_fen"] is None and {"房型", "床型"} <= set(pair["differences"])
+        assert not any("可少花" in r for c in data["combinations"] for r in c["reasons"])
+        assert {c["total_fen"] for c in data["combinations"]} == {342000, 347000}
+        s.stays.reverse()
+
+
+@pytest.mark.parametrize(
+    "placeholder",
+    [None, "", " ", "unknown", "UNKNOWN", "null", "N/A", "-", "0", "TBD", "未知", "待确认"],
+)
+def test_property_placeholders_are_not_shared_ids(placeholder):
+    s = matched()
+    s.transports.pop()
+    for room in s.stays:
+        room.property_key = placeholder
+    (pair,) = compare_cross_platform(s, NOW)
+    assert pair["delta_fen"] is None and "门店身份" in pair["differences"]
+    s = Snapshot.model_validate(s.model_dump())
+    assert all(room.property_key is None for room in s.stays)
+    for room in s.stays:
+        room.gcj02 = (104.2, 30.5)
+    assert compare_cross_platform(s, NOW)[0]["delta_fen"] == 5000
+    s.stays[1].gcj02 = (104.3, 30.5)
+    assert compare_cross_platform(s, NOW)[0]["delta_fen"] is None
+
+
+def test_shared_registry_precedes_room_name_and_coordinates_must_agree():
+    s = matched()
+    s.transports.pop()
+    s.stays[1].hotel = "青禾旅店春熙路分店"
+    (pair,) = compare_cross_platform(s, NOW)
+    assert pair["delta_fen"] == 5000
+    s.stays[0].gcj02 = (104.2, 30.5)
+    s.stays[1].gcj02 = (104.3, 30.5)
+    assert compare_cross_platform(s, NOW)[0]["delta_fen"] is None
+
+
+def test_each_side_keeps_actual_coverage_and_baggage():
+    s = matched()
+    s.stays[1].quote.adults = 1
+    _, data = exported(s)
+    assert [
+        tuple(item["quote"][k] for k in ("adults", "rooms", "nights")) for item in data["stays"]
+    ] == [(2, 1, 2), (1, 1, 2)]
+    assert data["comparisons"][1]["delta_fen"] is None
+    assert "人数" in data["comparisons"][1]["differences"]
+    assert [
+        (t["quote"]["baggage_included"], t["included_kg"])
+        for t in data["transports"]
+        if t["direction"] == "out"
+    ] == [(True, 20), (True, 20)]
+
+
+def test_purchase_conditions_are_independent_and_redacted():
+    s = matched()
+    s.transports[-1].purchase_condition = "sessionKey=HIDDEN"
+    html, data = exported(s)
+    assert "HIDDEN" not in html
+    pair = data["comparisons"][0]
+    assert pair["delta_fen"] is None and "购票条件" in pair["differences"]
+    assert data["transports"][-1]["purchase_condition"] == "〔已隐去〕"

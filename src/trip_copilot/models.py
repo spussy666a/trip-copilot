@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CN = ZoneInfo("Asia/Shanghai")
+DEFAULT_HOTEL_TOP_K = 5
 MAX_FEN = 10**12
 Fen = Annotated[int, Field(strict=True, ge=0, le=MAX_FEN)]
 Count = Annotated[int, Field(strict=True, ge=1, le=99)]
@@ -55,7 +56,7 @@ class TripQuery(Record):
     currency: Literal["CNY"] = "CNY"
     adults: Count = 1
     rooms: Count = 1
-    hotel_top_k: int = Field(default=5, strict=True, ge=0, le=10)
+    hotel_top_k: int = Field(default=DEFAULT_HOTEL_TOP_K, strict=True, ge=0, le=10)
     occupancy: list[Count] = []
     bags_kg: list[Annotated[int, Field(strict=True, ge=0, le=100)]] = []
     hotel_area: str = ""
@@ -166,6 +167,7 @@ class TransportOffer(Record):
     arrive_at: AwareDatetime
     seat: str | None = None
     included_kg: int | None = Field(default=None, ge=0)
+    purchase_condition: str | None = None
     origin_gcj02: Point | None = None
     destination_gcj02: Point | None = None
     separate: bool = True
@@ -175,6 +177,48 @@ class TransportOffer(Record):
         if self.arrive_at <= self.depart_at:
             raise ValueError("arrive_at 必须晚于 depart_at，跨日请填写完整日期")
         return self
+
+
+def property_id(value: str | None) -> str | None:
+    """Reject common missing-value sentinels before validating a registry key."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("门店标识必须为字符串")
+    key = value.strip()
+    token = re.sub(r"[\W_]+", "", key.casefold())
+    if (
+        token
+        in {
+            "",
+            "unknown",
+            "undefined",
+            "none",
+            "null",
+            "na",
+            "nil",
+            "tbd",
+            "unspecified",
+            "unavailable",
+            "unset",
+            "notset",
+            "notavailable",
+            "notprovided",
+            "default",
+            "missing",
+            "未知",
+            "待确认",
+            "不详",
+            "待核实",
+            "暂无",
+            "未提供",
+            "无",
+        }
+        or not token.strip("0")
+        or key == "-1"
+    ):
+        return None
+    return key
 
 
 class StayOffer(Record):
@@ -190,10 +234,12 @@ class StayOffer(Record):
     window: str | None = None
     breakfasts: int | None = Field(default=None, ge=0)
     refundable: bool | None = None
+    cancellation_conflict: bool = False
     cancel_by: AwareDatetime | None = None
     confirmed: bool | None = None
     earliest: AwareDatetime | None = None
     hold_until: AwareDatetime | None = None
+    hold_uncertain: bool = False
     desk_24h: bool | None = None
     desk_source: Name | None = None
     property_key: Key | None = None  # shared property registry, never a vendor's hotelId
@@ -201,6 +247,11 @@ class StayOffer(Record):
     nightly_fen: list[Fen] = []  # one price per night per room
     separate: bool = True
     location: str = ""  # private address for optional routing
+
+    @field_validator("property_key", mode="before")
+    @classmethod
+    def normalize_property_key(cls, value):
+        return property_id(value)
 
 
 class Transfer(Record):

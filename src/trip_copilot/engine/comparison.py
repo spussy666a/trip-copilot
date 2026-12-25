@@ -3,7 +3,7 @@
 from datetime import datetime
 
 from ..models import MAX_FEN, Combination, Snapshot, StayOffer
-from ..resolver import comparison_pairs, normalized, same_property
+from ..resolver import comparison_pairs, normalized, same_property, unknown_evidence
 from .pricing import price_product, yuan
 from .risk import check_departure, check_room, check_sale
 
@@ -84,20 +84,11 @@ def compare_packages(snapshot: Snapshot, combinations: list[Combination]) -> Non
         c.reasons.append(f"与同款单买相比{qualifier}{result}{amount}")
 
 
-def _unknown(value):
-    return (
-        value is None
-        or isinstance(value, str)
-        and normalized(value)
-        in {"", "未知", "待核实", "不详", "unknown", "n/a", "-", "待确认", "未提供"}
-    )
-
-
 def _differences(a, b):
     differences = []
 
     def require(label, left, right):
-        if _unknown(left) or _unknown(right) or left != right:
+        if unknown_evidence(left) or unknown_evidence(right) or left != right:
             differences.append(label)
 
     x, y = a.quote, b.quote
@@ -128,10 +119,18 @@ def _differences(a, b):
         ):
             if getattr(a, key) != getattr(b, key):
                 differences.append(label)
-        if _unknown(a.plan) or _unknown(b.plan) or normalized(a.plan) != normalized(b.plan):
+        if (
+            unknown_evidence(a.plan)
+            or unknown_evidence(b.plan)
+            or normalized(a.plan) != normalized(b.plan)
+        ):
             differences.append("价计划")
     else:
         require("舱席", a.seat, b.seat)
+        if a.purchase_condition != b.purchase_condition:
+            differences.append("购票条件")
+        if x.adults != y.adults:
+            differences.append("人数")
         if (
             a.included_kg != b.included_kg
             or x.baggage_included != y.baggage_included
@@ -140,7 +139,7 @@ def _differences(a, b):
             and a.included_kg is None
         ):
             differences.append("行李")
-        if any(_unknown(v) for v in (a.code, a.origin, a.destination)):
+        if any(unknown_evidence(v) for v in (a.code, a.origin, a.destination)):
             differences.append("班次或站点")
     return differences
 
@@ -165,7 +164,7 @@ def compare_cross_platform(snapshot: Snapshot, now: datetime):
                 and not bill.missing
                 and bill.charges
                 and bill.known <= MAX_FEN
-                and not _unknown(item.quote.source)
+                and not unknown_evidence(item.quote.source)
                 and item.quote.observed_at <= now
             )
             prices[item.quote.id] = (bill.known if priced else None, risk.expires_at)
