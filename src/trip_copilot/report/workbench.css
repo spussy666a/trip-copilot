@@ -216,3 +216,15 @@ footer {padding: 26px 0; font-size: 13px; color: var(--muted)}
     .layout {display: block}
     .segment, .candidate, .charge {break-inside: avoid}
 }
+
+#cross {margin-bottom: 18px}
+.pair {border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px}
+.sides {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; margin-top: 10px}
+.vendor {padding: 14px; background: #f2f8f6; border-radius: 10px; overflow-wrap: anywhere}
+.vendor + .vendor {background: #f2f6fb}
+.vendor strong {font-size: 18px}
+.verify {display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; margin-top: 8px}
+@media(max-width: 640px) {
+    .sides {grid-template-columns: minmax(0,1fr)}
+    .pair .tag {white-space: normal}
+}

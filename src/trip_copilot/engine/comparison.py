@@ -1,7 +1,11 @@
 """Explain package differences. Only identical, independently priced references prove savings."""
 
-from ..models import Combination, Snapshot, StayOffer
-from .pricing import yuan
+from datetime import datetime
+
+from ..models import MAX_FEN, Combination, Snapshot, StayOffer
+from ..resolver import comparison_pairs, normalized, same_property
+from .pricing import price_product, yuan
+from .risk import check_departure, check_room, check_sale
 
 
 def _room_differences(left: StayOffer, right: StayOffer) -> list[str]:
@@ -78,3 +82,111 @@ def compare_packages(snapshot: Snapshot, combinations: list[Combination]) -> Non
         result = "节省" if delta > 0 else "多付" if delta < 0 else "相同"
         amount = f" {yuan(abs(delta))} 元" if delta else ""
         c.reasons.append(f"与同款单买相比{qualifier}{result}{amount}")
+
+
+def _unknown(value):
+    return (
+        value is None
+        or isinstance(value, str)
+        and normalized(value)
+        in {"", "未知", "待核实", "不详", "unknown", "n/a", "-", "待确认", "未提供"}
+    )
+
+
+def _differences(a, b):
+    differences = []
+
+    def require(label, left, right):
+        if _unknown(left) or _unknown(right) or left != right:
+            differences.append(label)
+
+    x, y = a.quote, b.quote
+    require("退改条款", x.terms, y.terms)
+    require("税费口径", x.tax_included, y.tax_included)
+    if isinstance(a, StayOffer):
+        if not same_property(a, b):
+            differences.append("门店身份")
+        for key, label in (
+            ("room", "房型"),
+            ("bed", "床型"),
+            ("window", "窗型"),
+            ("capacity", "容量"),
+            ("breakfasts", "早餐"),
+            ("refundable", "可退性"),
+            ("checkin", "入住日"),
+            ("checkout", "退房日"),
+            ("confirmed", "确认方式"),
+        ):
+            require(label, getattr(a, key), getattr(b, key))
+        for key, label in (("adults", "人数"), ("nights", "晚数"), ("rooms", "间数")):
+            require(label, getattr(x, key), getattr(y, key))
+        for key, label in (
+            ("cancel_by", "取消截止"),
+            ("hold_until", "留房截止"),
+            ("desk_24h", "前台"),
+            ("earliest", "入住时间"),
+        ):
+            if getattr(a, key) != getattr(b, key):
+                differences.append(label)
+        if _unknown(a.plan) or _unknown(b.plan) or normalized(a.plan) != normalized(b.plan):
+            differences.append("价计划")
+    else:
+        require("舱席", a.seat, b.seat)
+        if (
+            a.included_kg != b.included_kg
+            or x.baggage_included != y.baggage_included
+            or x.baggage_fen != y.baggage_fen
+            or a.mode == "flight"
+            and a.included_kg is None
+        ):
+            differences.append("行李")
+        if any(_unknown(v) for v in (a.code, a.origin, a.destination)):
+            differences.append("班次或站点")
+    return differences
+
+
+def compare_cross_platform(snapshot: Snapshot, now: datetime):
+    """Report quote-local prices only. No combination or inventory is changed."""
+    prices = {}
+
+    def evaluate(item):
+        if item.quote.id not in prices:
+            risk = check_sale(snapshot, item, now)
+            if isinstance(item, StayOffer):
+                risk.extend(check_room(snapshot.query, item, now, package=False))
+            else:
+                risk.extend(check_departure(snapshot.query, item, None if snapshot.demo else now))
+            bill = price_product(snapshot.query, item)
+            priced = (
+                item.quote.basis == "known"
+                and not risk.pending
+                and not risk.excluded
+                and not bill.has_estimates
+                and not bill.missing
+                and bill.charges
+                and bill.known <= MAX_FEN
+                and not _unknown(item.quote.source)
+                and item.quote.observed_at <= now
+            )
+            prices[item.quote.id] = (bill.known if priced else None, risk.expires_at)
+        return prices[item.quote.id]
+
+    comparisons = []
+    for left, right in comparison_pairs(snapshot):
+        a, until_a = evaluate(left)
+        b, until_b = evaluate(right)
+        differences = _differences(left, right)
+        if a is None or b is None:
+            differences.append("价格、库存或有效期")
+        comparisons.append(
+            dict(
+                left=left.quote.id,
+                right=right.quote.id,
+                left_fen=a,
+                right_fen=b,
+                delta_fen=None if differences else abs(a - b),
+                differences=differences,
+                expires_at=min((t for t in (until_a, until_b) if t), default=None),
+            )
+        )
+    return comparisons

@@ -19,6 +19,13 @@ Mode = Literal["flight", "rail"]
 HourWindow = Annotated[str, Field(pattern=r"^[0-9]{2}-[0-9]{2}$")]
 PriceDisplayState = Literal["verified", "estimated", "reference_only", "unpriced"]
 Slot = Literal["out_start", "out_end", "back_start", "back_end"]
+Point = tuple[Annotated[float, Field(ge=73, le=136)], Annotated[float, Field(ge=3, le=54)]]
+
+
+class VerificationEntry(BaseModel):
+    tier: Literal["verified_deep_link", "channel_entry", "manual_checklist"]
+    url: str | None = None
+    login: str = ""
 
 
 def parse_fen(raw: object, currency: str | None = "CNY") -> int | None:
@@ -48,6 +55,7 @@ class TripQuery(Record):
     currency: Literal["CNY"] = "CNY"
     adults: Count = 1
     rooms: Count = 1
+    hotel_top_k: int = Field(default=5, strict=True, ge=0, le=10)
     occupancy: list[Count] = []
     bags_kg: list[Annotated[int, Field(strict=True, ge=0, le=100)]] = []
     hotel_area: str = ""
@@ -158,6 +166,8 @@ class TransportOffer(Record):
     arrive_at: AwareDatetime
     seat: str | None = None
     included_kg: int | None = Field(default=None, ge=0)
+    origin_gcj02: Point | None = None
+    destination_gcj02: Point | None = None
     separate: bool = True
 
     @model_validator(mode="after")
@@ -185,6 +195,9 @@ class StayOffer(Record):
     earliest: AwareDatetime | None = None
     hold_until: AwareDatetime | None = None
     desk_24h: bool | None = None
+    desk_source: Name | None = None
+    property_key: Key | None = None  # shared property registry, never a vendor's hotelId
+    gcj02: Point | None = None
     nightly_fen: list[Fen] = []  # one price per night per room
     separate: bool = True
     location: str = ""  # private address for optional routing

@@ -6,13 +6,14 @@ import re
 from collections.abc import Sequence
 from functools import cache
 from importlib.resources import files
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic_core import to_json
 
 from ..config import SOURCES
+from ..engine.comparison import compare_cross_platform
 from ..engine.pricing import display_state
-from ..models import TripQuery, TripReportPayload, parse_fen
+from ..models import TripQuery, TripReportPayload, VerificationEntry, parse_fen
 
 # A link is only a starting point for manual verification. Never forward a
 # deep-link payload, a redirect, an arbitrary subdomain, or a booking path.
@@ -120,6 +121,7 @@ _PUBLIC = {
             "earliest": True,
             "hold_until": True,
             "desk_24h": True,
+            "desk_source": True,
             "checkin": True,
             "checkout": True,
             "separate": True,
@@ -170,8 +172,9 @@ _PUBLIC = {
 # Scrub accidental credentials and raw URLs in free-form diagnostics as well.
 _PRIVATE_TEXT = re.compile(
     r"""(?i)(?:https?://|javascript:|data:text/|bearer\s+)[^\s，。]*"""
-    r"""|["']?(?:access[-_]?token|token|api[-_]?key|secret|authorization|password|session(?:_?id)?"""
-    r"""|cookie|order_?id|签名|密钥)["']?\s*[:=]\s*[^\r\n]*"""
+    r"""|["']?(?:[\w.-]*(?:token|api[-_]?key|secret|authorization|password|session|cookie|order|credential|signature|booking|openid|passwd|authcode)[\w.-]*"""
+    r"""|sid|sign|auth|pwd|key|签名|密钥|订单号|会话)["']?\s*[:=]\s*[^\r\n]*"""
+    r"""|(?:[a-z]:[\\/]|file:/|/(?:home|users)/)[^\r\n]*"""
     r"|[-+]?\d{1,3}\.\d{4,}\s*[,，]\s*[-+]?\d{1,3}\.\d{4,}"
 )
 _SCRIPT_ESCAPES = {
@@ -186,8 +189,13 @@ _SCRIPT_ESCAPES = {
 def _safe_link(value: str | None) -> str | None:
     if not value or not value.isascii() or any(ord(c) <= 32 or c == "\\" for c in value):
         return None
-    if re.fullmatch(r"https://rollinggo\.cn/pages/hotel/detail/index\?hotelId=[0-9]+", value):
-        return value
+    public = re.fullmatch(
+        r"https://rollinggo\.cn/pages/hotel/detail/index\?hotelId=[1-9][0-9]{0,17}"
+        r"(?:&(?:utm_source|utm_medium|utm_campaign)=[A-Za-z0-9_-]+)*",
+        value,
+    )
+    if public:
+        return value.partition("&")[0]
     try:
         url = urlsplit(value)
     except ValueError:
@@ -198,6 +206,40 @@ def _safe_link(value: str | None) -> str | None:
     if url.path not in ("", "/") and (host, url.path) not in _PUBLIC_PATHS:
         return None
     return f"https://{host}{url.path or '/'}"
+
+
+_CHANNELS = {
+    "fliggy": "https://www.fliggy.com/",
+    "tuniu": "https://www.tuniu.com/",
+    "rollinggo": "https://www.rollinggo.store/",
+    "12306": "https://www.12306.cn/index/",
+}
+
+
+def _verification(quote, hotel):
+    source = quote.source.lower()
+    link = _safe_link(quote.link)
+    deep = bool(link and link.startswith("https://rollinggo.cn/"))
+    if deep and (not hotel or source in _CHANNELS and source != "rollinggo"):
+        link = None
+    if source in _CHANNELS and link and not deep:
+        host = urlsplit(link).netloc
+        if host.split(".")[-2] != source:
+            link = None
+    url = link or _CHANNELS.get(source)
+    return VerificationEntry(
+        tier="verified_deep_link"
+        if deep and link
+        else "channel_entry"
+        if url
+        else "manual_checklist",
+        url=url,
+        login="飞猪需登录或扫码后核价"
+        if source == "fliggy" or url and "fliggy.com/" in url
+        else "可能需要登录"
+        if url
+        else "",
+    )
 
 
 _RERUN_FLAGS = {
@@ -279,11 +321,33 @@ def _public_data(payload: TripReportPayload) -> dict:
     # A provider may echo a private field in a diagnostic. Never copy it into
     # the report. Cache repeated strings across the many identical charge lines.
     hidden = sorted(private - {""}, key=len, reverse=True)
+    ids = {o.quote.id for o in (*payload.transports, *payload.stays, *payload.bundles)}
+    aliases = {}
+    for original in sorted(ids):
+        if re.search(
+            r"(?i)token|session|order|secret|credential|api[-_]?key|cookie|password", original
+        ) or any(len(value) >= 4 and value in original for value in hidden):
+            alias = "ref-" + hashlib.sha256(original.encode()).hexdigest()[:24]
+            while alias in ids:
+                alias += "x"
+            aliases[original] = alias
+            ids.add(alias)
+
+    def public_id(value):
+        if not aliases or not value:
+            return value
+        return "|".join(aliases.get(part, part) for part in value.split("|"))
 
     @cache
     def clean(value: str) -> str:
+        for original, alias in aliases.items():
+            value = value.replace(original, alias)
         for raw in hidden:
             value = value.replace(raw, "〔已隐去〕")
+        if "%" in value:
+            decoded = unquote(unquote(value))
+            if _PRIVATE_TEXT.search(decoded) or any(raw in decoded for raw in hidden):
+                return "〔已隐去〕"
         return _PRIVATE_TEXT.sub("〔已隐去〕", value)
 
     # Do not apply arbitrary user note substrings to timestamps, stable IDs,
@@ -302,6 +366,7 @@ def _public_data(payload: TripReportPayload) -> dict:
         "window",
         "bed",
         "terms",
+        "desk_source",
         "reason",
         "issues",
         "differences",
@@ -310,6 +375,16 @@ def _public_data(payload: TripReportPayload) -> dict:
 
     def scrub(obj, field):
         if isinstance(obj, str):
+            if field in (
+                "id",
+                "transport_id",
+                "stay_id",
+                "out_id",
+                "back_id",
+                "selected_id",
+                "recommended_ids",
+            ):
+                return public_id(obj)
             return clean(obj) if field in text_fields else obj
         if isinstance(obj, list):
             return [scrub(v, field) for v in obj]
@@ -336,12 +411,25 @@ def _public_data(payload: TripReportPayload) -> dict:
                     )
                 elif re.fullmatch(r"[¥￥]?[0-9]{1,5}[xX]{1,3}", quote.raw_price or ""):
                     entry["quote"]["raw_price"] = quote.raw_price
-                link = _safe_link(entry["quote"].pop("link", None))
+                entry["quote"].pop("link", None)
+                verification = _verification(quote, key == "stays")
                 entry.update(scrub(entry, key))
-                if link:
-                    entry["quote"]["link"] = link
+                entry["quote"]["entry"] = verification.model_dump(exclude={"url"})
+                if verification.url:
+                    entry["quote"]["link"] = verification.url
         else:
             data[key] = scrub(value, key)
+    data["comparisons"] = compare_cross_platform(payload, payload.generated_at)
+    different = {
+        key
+        for pair in data["comparisons"]
+        if pair["differences"]
+        for key in (pair["left"], pair["right"])
+    }
+    if aliases:
+        for pair in data["comparisons"]:
+            for side in ("left", "right"):
+                pair[side] = public_id(pair[side])
     requested = payload.requested_sources
     allowed = {f"{name}.{part}" for name, parts in SOURCES.items() for part in parts} | {"amap"}
     data["requested_sources"] = requested if set(requested or ()) <= allowed else None
@@ -359,7 +447,9 @@ def _public_data(payload: TripReportPayload) -> dict:
         state, balance, total = c.price_display_state, c.balance_fen, c.total_fen
         if state == "unpriced" and "price_display_state" not in c.model_fields_set:
             estimated = (
-                c.group == "estimated" or bool(c.estimated_fen) or any(x.estimated for x in c.charges)
+                c.group == "estimated"
+                or bool(c.estimated_fen)
+                or any(x.estimated for x in c.charges)
             )
             if c.missing or total == 0 and (estimated or not c.charges):
                 total = None
@@ -395,6 +485,11 @@ def _public_data(payload: TripReportPayload) -> dict:
             "reasons": clean_lines(c.reasons),
             "charge_ids": references,
         }
+        if different and not different.isdisjoint((c.out_id, c.back_id, c.stay_id)):
+            item["reasons"] = tuple(r for r in item["reasons"] if not r.startswith("同组 "))
+        if aliases:
+            for field in ("id", "out_id", "back_id", "stay_id", "bundle_id"):
+                item[field] = public_id(item[field])
         for charge in c.charges:
             reference = id(charge)
             index = charge_ids.get(reference)

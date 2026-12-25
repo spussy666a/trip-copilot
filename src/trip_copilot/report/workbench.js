@@ -55,8 +55,15 @@
     const publicReasons = c => c.reasons.filter(s => !["省钱","省时","综合推荐"].includes(s)
         && !s.startsWith("同组 "));
     const signed = diff => diff ? (diff > 0 ? "多 " : "少 ") + money(Math.abs(diff)) : "相同";
+    const incomparable = new Set(data.comparisons.filter(p => p.delta_fen == null)
+        .flatMap(p => [p.left + "|" + p.right, p.right + "|" + p.left]));
+    function differentTerms(a, b) {
+        return incomparable.size && ["out_id", "back_id", "stay_id"]
+            .some(k => incomparable.has(a[k] + "|" + b[k]));
+    }
     function difference(c, previous) {
         if (!previous || c === previous) return "";
+        if (differentTerms(c, previous)) return "权益或口径不同，暂不比较";
         const group = groupOf(c, now);
         return (group === "complete" || group === "estimated") && group === groupOf(previous, now)
             ? (group === "estimated" ? "预计" : "") + signed(c.total_fen - previous.total_fen)
@@ -135,7 +142,8 @@
                 s.capacity ? "每间最多 " + s.capacity + " 人" : "容量待核实",
                 s.breakfasts == null ? "早餐待核实" : s.breakfasts ? "含早 " + s.breakfasts + " 份" : "无早"]),
             join(["退改 " + yes(s.refundable, "可取消", "不可退"), s.cancel_by && "取消截止 " + date(s.cancel_by),
-                yes(s.confirmed, "即时确认", "需确认"), "24 小时前台 " + yes(s.desk_24h, "有", "无")]),
+                yes(s.confirmed, "即时确认", "需申请确认"), "24 小时前台 " + yes(s.desk_24h, "有", "无"),
+                s.desk_source && "依据 " + s.desk_source + " " + date(s.quote.observed_at, true)]),
             join(["最早入住 " + date(s.earliest), "最晚留房 " + date(s.hold_until)])
         ];
     }
@@ -222,7 +230,7 @@
             const windowLabel = p.calls ? "已下发出发小时 " : "缓存原请求出发小时 ";
             row.append(div(join([p.reason, hours && windowLabel + hours,
                 p.upstream_count != null && "返回 " + p.upstream_count + " 条",
-                p.possibly_truncated && "渠道列表可能截断，仍按所选分钟筛选",
+                p.possibly_truncated && fliggy && "渠道列表可能截断，仍按所选分钟筛选",
                 p.observed_at && date(p.observed_at, true),
                 p.retry_at && "可重试 " + date(p.retry_at, true),
                 p.missing_fields.length && "缺少 " + p.missing_fields.join("、"), count]), "hint"));
@@ -397,6 +405,44 @@
         if (data.legacy) warnings.unshift("缺返程，仅展示去程和住宿小计。");
         return warnings;
     }
+    const inventory = new Map([...data.transports, ...data.stays].map(item => [item.quote.id, item]));
+    function compare(sales) {
+        const selected = new Set(sales.map(q => q.id));
+        const pairs = $("pairs");
+        pairs.replaceChildren();
+        for (const pair of data.comparisons) {
+            if (!selected.has(pair.left) && !selected.has(pair.right)) continue;
+            const a = inventory.get(pair.left), b = inventory.get(pair.right);
+            const expired = pair.expires_at && Date.parse(pair.expires_at) <= now;
+            const block = div(null, "pair");
+            const header = div(null, "heading");
+            header.append(node("b", a.hotel ? join([a.hotel, a.room]) : join([route(a), station(a)])));
+            if (expired) header.append(tag("报价已过期 · 仅供复盘", "warn"));
+            else if (pair.delta_fen != null) header.append(tag("同款同权益 · 价差 " + money(pair.delta_fen)));
+            else header.append(tag("差异或待核 · " + pair.differences.join("、"), "warn"));
+            const sides = div(null, "sides");
+            for (const [item, amount] of [[a,pair.left_fen],[b,pair.right_fen]]) {
+                const q = item.quote, side = div(null, "vendor");
+                const title = div(null, "heading");
+                title.append(node("b", q.source), node("strong", amount == null ? "待核价" : money(amount)));
+                side.append(title);
+                note(side, "采集 " + date(q.observed_at,true));
+                if (item.hotel) {
+                    note(side, room(item));
+                    for (const line of roomInfo(item)) note(side, line);
+                } else {
+                    note(side, join([route(item), flightInfo(item)]));
+                }
+                note(side, join([q.terms || "退改待核实", yes(q.tax_included, "已含税", "另计税费"),
+                    q.available == null ? "余量未知" : "余量 " + q.available]));
+                if (amount == null && q.reference) note(side, "原报价 " + q.reference + " · 请核对范围");
+                sides.append(side);
+            }
+            block.append(header, sides);
+            pairs.append(block);
+        }
+        $("cross").hidden = !pairs.childElementCount;
+    }
     function summary() {
         const c = current, m = meta.get(c), group = groupOf(c, now);
         for (const id of ["current", "itinerary", "bill", "share", "plot"]) $(id).dataset.id = c.id;
@@ -450,6 +496,7 @@
         for (const missing of c.missing) note(bill, "待核实 · " + missing, "caution");
         for (const risk of travelRisks(c)) note(bill, risk, "caution");
         $("bill-sum").replaceChildren(div(subtotals, "hint"), node("b", priceLabel(c) + " " + amount(c)));
+        compare(m.sales);
         checklist(reasons);
     }
     function checklist(reasons) {
@@ -467,15 +514,21 @@
             ...reasons, "请按以下条件重新核对税费、行李、余量、留房和退改条款。"];
         $("links").replaceChildren();
         for (const q of m.sales) {
-            lines.push(join([quoteInfo(q), q.terms || "退改待核实", q.link]));
-            if (!q.link) continue;
-            const level = q.link.includes("/hotel/detail/") ? "酒店详情" :
-                q.link.endsWith("/leftTicket/init") ? "车票查询" : "平台入口";
-            const link = node("a", q.source + " · " + level + " ↗");
-            link.href = q.link;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            $("links").append(link);
+            const level = {verified_deep_link: "商品详情", channel_entry: "渠道检索",
+                manual_checklist: "复制清单手动核对"}[q.entry.tier];
+            lines.push(join([quoteInfo(q), q.terms || "退改待核实", level, q.entry.login, q.link]));
+            const entry = div(null, "verify");
+            entry.dataset.tier = q.entry.tier;
+            const label = q.source + " · " + level;
+            if (q.link) {
+                const link = node("a", label + " ↗");
+                link.href = q.link;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                entry.append(link);
+            } else entry.append(node("b", label));
+            if (q.entry.login) entry.append(tag(q.entry.login, "warn"));
+            $("links").append(entry);
         }
         $("checklist").value = lines.join("\n");
         if (!$("links").childElementCount) note($("links"), "没有可用直链，请复制清单后按班次和房型核对。");
@@ -519,7 +572,7 @@
         const timing = join([m.out && "去 " + date(m.out.depart_at), m.back && "返 " + date(m.back.depart_at)]);
         note(box, join([timing, "门到门 " + minutes(m.time)]));
         const better = result.ranks[state]?.dominated.get(c);
-        if (better) note(box, "同组可少花 " + money(c.total_fen - better.total_fen)
+        if (better && !differentTerms(c, better)) note(box, "同组可少花 " + money(c.total_fen - better.total_fen)
             + "、少用 " + minutes(m.time - meta.get(better).time) + " · " + titleOf(better));
         const reasons = riskNotes(c).filter(r => !c.reference_missing_items.includes(r));
         const travel = travelRisks(c);
@@ -715,6 +768,10 @@
         update();
         let next = Infinity;
         for (const {expiry} of meta.values()) if (expiry > now) next = Math.min(next, expiry);
+        for (const pair of data.comparisons) {
+            const expiry = Date.parse(pair.expires_at);
+            if (expiry > now) next = Math.min(next, expiry);
+        }
         if (Number.isFinite(next)) timer = setTimeout(refresh, Math.min(2147483647, next - now + 1));
     }
     setup();

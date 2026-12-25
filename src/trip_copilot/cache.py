@@ -78,12 +78,12 @@ class Cache:
             at = time() if now is None else now
             db.execute("CREATE TABLE IF NOT EXISTS quota (account TEXT, at REAL)")
             db.execute("CREATE TABLE IF NOT EXISTS pause (account TEXT PRIMARY KEY, until REAL)")
-            db.execute("DELETE FROM quota WHERE at<=?", (at - 86400,))
+            db.execute("DELETE FROM quota WHERE account=? AND at<=?", (account, at - 86400))
             retry = db.execute("SELECT until FROM pause WHERE account=?", (account,)).fetchone()
             used = [
                 r[0]
                 for r in db.execute(
-                    "SELECT at FROM quota WHERE account=? ORDER BY at DESC", (account,)
+                    "SELECT at FROM quota WHERE account=? ORDER BY at DESC LIMIT 50", (account,)
                 )
             ]
             until = max(

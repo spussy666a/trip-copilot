@@ -1,14 +1,17 @@
 """Optional driving estimates. Only explicitly supplied GCJ-02 points leave this process."""
 
 import asyncio
+import json
 import math
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import httpx
-from pydantic import Field, TypeAdapter
+from pydantic import Field
 
+from ..cache import Cache, digest
+from ..config import DEFAULT_CACHE
 from ..models import CN, Key, ProviderStatus, Record, Slot, Snapshot, Transfer
 
 
@@ -30,12 +33,28 @@ class Route(Record):
 
 
 def validate_routes(data: bytes, s: Snapshot) -> list[Route]:
-    routes = TypeAdapter(list[Route]).validate_json(data)
-    if not 1 <= len(routes) <= 4:
+    items = json.loads(data)
+    if not isinstance(items, list) or not 1 <= len(items) <= 4:
         raise ValueError("routes 只支持一次行程的 1 至 4 段")
     transfers = list(s.transfers)
-    for r in routes:
+    routes = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("接驳格式不符")
+        if item.get("slot") in ("out_end", "back_start"):
+            ticket = next((t for t in s.transports if t.quote.id == item.get("transport_id")), None)
+            room = next((h for h in s.stays if h.quote.id == item.get("stay_id")), None)
+            if ticket and room:
+                points = (
+                    (ticket.destination_gcj02, room.gcj02)
+                    if item["slot"] == "out_end"
+                    else (room.gcj02, ticket.origin_gcj02)
+                )
+                item.setdefault("origin", points[0])
+                item.setdefault("destination", points[1])
+        r = Route.model_validate(item)
         r.coordinates()
+        routes.append(r)
         transfers.append(Transfer(slot=r.slot, transport_id=r.transport_id, stay_id=r.stay_id))
     Snapshot.model_validate({**s.model_dump(), "transfers": transfers})
     return routes
@@ -45,7 +64,10 @@ def estimate(route: Route, data: dict, now: datetime) -> Transfer:
     if str(data["status"]) != "1":
         raise ValueError("高德未返回可用路径")
     info = data["route"]
-    seconds = int(info["paths"][0]["cost"]["duration"])
+    raw = info["paths"][0]["cost"]["duration"]
+    if type(raw) not in (str, int) or not str(raw).isascii() or not str(raw).isdigit():
+        raise ValueError("无效的路径时间")
+    seconds = int(raw)
     if seconds <= 0:
         raise ValueError("无效的路径时间")
     value = info.get("taxi_cost")
@@ -67,50 +89,101 @@ def estimate(route: Route, data: dict, now: datetime) -> Transfer:
     )
 
 
-async def collect_routes(s: Snapshot, routes: list[Route], *, transport=None) -> Snapshot:
-    key = os.environ.get("TRIP_AMAP_KEY")
-    if not key:
-        s.provider_status["amap"] = ProviderStatus(
-            status="disabled", reason="高德未配置，保留手填接驳"
-        )
-        return s
-    async with httpx.AsyncClient(
-        timeout=3, trust_env=False, transport=transport, follow_redirects=False
-    ) as client:
-
-        async def fetch(route):
+async def collect_routes(
+    s: Snapshot, routes: list[Route], *, transport=None, cache_dir=DEFAULT_CACHE, offline=False
+) -> Snapshot:
+    key = None if offline else os.environ.get("TRIP_AMAP_KEY")
+    enabled = not offline and (key or isinstance(transport, httpx.MockTransport))
+    pending = []
+    now = datetime.now(CN)
+    with Cache(cache_dir).batch(offline=offline) as cache:
+        for route in routes:
             name = f"amap.{route.slot}"
-            try:
-                start, end = route.coordinates()
-                resp = await client.get(
-                    "https://restapi.amap.com/v5/direction/driving",
-                    params={"origin": start, "destination": end, "show_fields": "cost", "key": key},
+            if name in s.provider_status:
+                name += f".{len(s.provider_status)}"
+            s.provider_status[name] = ProviderStatus(status="cache_miss", reason="接驳缓存未命中")
+            identifier = digest("amap-driving-v1", route.model_dump(mode="json"))
+            cached = cache.read(identifier)
+            if cached:
+                try:
+                    item = Transfer.model_validate_json(cached)
+                    if (
+                        item.observed_at
+                        and timedelta() <= now - item.observed_at < timedelta(minutes=10)
+                        and item.slot == route.slot
+                        and item.transport_id == route.transport_id
+                        and item.stay_id == route.stay_id
+                        and item.cars == route.cars
+                        and item.minutes
+                        and item.unit == "car"
+                        and item.source == "高德 · 驾车估计"
+                        and item.estimated
+                    ):
+                        s.transfers.append(item)
+                        s.provider_status[name] = ProviderStatus(
+                            status="cached",
+                            observed_at=item.observed_at,
+                            reason="接驳估算缓存"
+                            if item.amount_fen is not None
+                            else "耗时缓存，车费待核",
+                        )
+                        continue
+                except ValueError:
+                    pass
+            if enabled:
+                pending.append((name, route, identifier))
+            elif not offline:
+                s.provider_status[name] = ProviderStatus(
+                    status="disabled", reason="高德未配置，保留手填接驳"
                 )
-                resp.raise_for_status()
-                now = datetime.now(CN)
-                item = estimate(route, resp.json(), now)
-                s.transfers.append(item)
-                result = ProviderStatus(
-                    status="ok" if item.amount_fen is not None else "partial",
-                    reason="接驳按车估算"
-                    if item.amount_fen is not None
-                    else "只返回耗时，车费待核",
-                    observed_at=now,
-                    calls=1,
-                )
-            except (httpx.TimeoutException, TimeoutError):
-                result = ProviderStatus(status="timeout", reason="路径查询超时", calls=1)
-            except (
-                httpx.HTTPError,
-                ValueError,
-                KeyError,
-                TypeError,
-                IndexError,
-                ArithmeticError,
-                AttributeError,
-            ):
-                result = ProviderStatus(status="error", reason="接驳缺失，请手填核实", calls=1)
-            s.provider_status[name] = result
+        if not pending:
+            return s
+        async with httpx.AsyncClient(
+            timeout=3, trust_env=False, transport=transport, follow_redirects=False
+        ) as client:
 
-        await asyncio.gather(*(fetch(r) for r in routes))
+            async def fetch(name, route, identifier):
+                try:
+                    start, end = route.coordinates()
+                    resp = await client.get(
+                        "https://restapi.amap.com/v5/direction/driving",
+                        params={
+                            "origin": start,
+                            "destination": end,
+                            "show_fields": "cost",
+                            "key": key,
+                        },
+                    )
+                    if resp.status_code == 429:
+                        s.provider_status[name] = ProviderStatus(
+                            status="limited", reason="HTTP 429 · 本段限流，耗时和车费待核", calls=1
+                        )
+                        return
+                    resp.raise_for_status()
+                    item = estimate(route, resp.json(), datetime.now(CN))
+                    s.transfers.append(item)
+                    cache.queue(identifier, item.model_dump_json())
+                    result = ProviderStatus(
+                        status="ok" if item.amount_fen is not None else "partial",
+                        reason="接驳按车估算"
+                        if item.amount_fen is not None
+                        else "只返回耗时，车费待核",
+                        observed_at=item.observed_at,
+                        calls=1,
+                    )
+                except (httpx.TimeoutException, TimeoutError):
+                    result = ProviderStatus(status="timeout", reason="路径查询超时", calls=1)
+                except (
+                    httpx.HTTPError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    IndexError,
+                    ArithmeticError,
+                    AttributeError,
+                ):
+                    result = ProviderStatus(status="error", reason="接驳缺失，请手填核实", calls=1)
+                s.provider_status[name] = result
+
+            await asyncio.gather(*(fetch(*item) for item in pending))
     return s

@@ -207,7 +207,7 @@ def journey(
             risk.verify(f"能否按时{goal}尚不确定")
     if out and stay:
         _check_arrival(risk, query, stay, earliest, end_at)
-    if out and end_at and end_at.hour < 6:
+    if out and end_at and end_at.hour < 6 and not (stay and _staffed(stay)):
         risk.warnings.append(f"凌晨到店 · {end_at:%m-%d %H:%M}，请核对首晚留房和前台接待")
     if not out and depart.weekday() == 6:
         if end_at and end_at.weekday() == 0:
@@ -217,15 +217,19 @@ def journey(
     return Journey(risk, minutes, start_at, end_at)
 
 
+def _staffed(stay: StayOffer) -> bool:
+    return stay.desk_24h is True and bool(stay.desk_source)
+
+
 def _check_arrival(
     risk: Risk, query: TripQuery, stay: StayOffer, earliest: datetime, hotel_at: datetime | None
 ) -> None:
     if stay.hold_until and (hotel_at or earliest) > stay.hold_until:
         risk.excluded.append(
-            f"高危 · 到店晚于最晚留房时间 {stay.hold_until.astimezone(CN):%m-%d %H:%M}"
+            f"高危 · 到店晚于最晚留房时间 {stay.hold_until.astimezone(CN):%m-%d %H:%M} · {stay.quote.source}"
         )
     if hotel_at is None:
-        if earliest.time() >= time(23) or earliest.date() > query.checkin:
+        if not _staffed(stay) and (earliest.time() >= time(23) or earliest.date() > query.checkin):
             risk.verify("深夜抵达，需确认凌晨留房和接驳")
         return
     # A Saturday 02:25 arrival can still use a Friday night reservation.
@@ -239,7 +243,7 @@ def _check_arrival(
         and (not stay.earliest or hotel_at < stay.earliest)
     ):
         risk.verify("高危 · 到店早于所订房晚，需确认前一晚住宿")
-    if not stay.hold_until:
+    if not stay.hold_until and not _staffed(stay):
         if hotel_at.date() > query.checkin:
             risk.verify("高危 · 跨日到店，需确认凌晨留房")
         elif hotel_at.hour >= 23 and stay.desk_24h is not True:
