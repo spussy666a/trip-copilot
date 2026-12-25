@@ -120,6 +120,25 @@ def test_combination_export_preserves_offsets_and_scrubs_reference_lines(payload
     assert combo.reference_assumptions == ["从 PRIVATE_HOME 出发"]
 
 
+def test_shared_charges_and_empty_reference_fields_round_trip(payload):
+    other = payload.transports[0].model_copy(deep=True)
+    other.quote.id = "other"
+    other.quote.amount_fen += 5000
+    payload.transports.append(other)
+    report = build_report(payload, payload.generated_at)
+    first, second = report.combinations
+    first.warnings.append("仅第一组")
+    assert "仅第一组" not in second.warnings
+    rows = extract(render(report))["combinations"]
+    assert [r["total_fen"] for r in rows] == [352000, 362000]
+    for row, combo in zip(rows, report.combinations, strict=True):
+        assert row["charges"] == [charge.model_dump(mode="json") for charge in combo.charges]
+        assert row["reference_subtotal_fen"] is None
+        assert row["reference_covered_items"] == row["reference_missing_items"] == []
+        assert row["reference_assumptions"] == []
+    assert TripReportPayload.model_validate_json(report.model_dump_json()) == report
+
+
 def test_self_contained_and_deterministic(payload):
     html = render(payload)
     assert html == render(payload)

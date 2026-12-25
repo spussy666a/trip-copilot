@@ -265,7 +265,7 @@ class _Builder:
             estimates += bill.estimates
             has_estimates |= bill.has_estimates
         amount = known + estimates
-        reference = {}
+        details = {}
         if amount > MAX_FEN:
             if self.query.hard_budget and (not missing or known > self.query.budget_fen):
                 risk.excluded.append("费用超过预算硬上限")
@@ -276,7 +276,7 @@ class _Builder:
                 missing.append("请核实全部费用是否免费")
             total = None if missing else amount
             if missing:
-                reference = reference_summary([s.bill for s in sales], charges, missing)
+                details.update(reference_summary([s.bill for s in sales], charges, missing))
             balance = check_budget(self.query, risk, known, total, has_estimates)
         if risk.excluded:
             group = "excluded"
@@ -287,6 +287,12 @@ class _Builder:
         bundle_id = bundle.quote.id if bundle else None
         # Key characters exclude '|'. Empty segments represent absent coverage only.
         cid = "|".join((out_id or "", back_id or "", stay_id or "", bundle_id or ""))
+        if missing:
+            details["missing"] = missing
+        if risk.excluded:
+            details["excluded"] = risk.excluded
+        if risk.warnings:
+            details["warnings"] = risk.warnings
         return Combination(
             id=cid,
             out_id=out_id,
@@ -299,13 +305,9 @@ class _Builder:
             total_fen=total,
             balance_fen=balance,
             price_display_state=display_state(
-                total, has_estimates, reference.get("reference_subtotal_fen")
+                total, has_estimates, details.get("reference_subtotal_fen")
             ),
-            **reference,
-            missing=missing,
-            reasons=[],
-            warnings=risk.warnings,
-            excluded=risk.excluded,
+            **details,
             group=group,
             out_minutes=out and out.minutes,
             back_minutes=back and back.minutes,

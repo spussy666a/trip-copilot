@@ -307,12 +307,12 @@ class Combination(Record):
     balance_fen: int | None = None
     price_display_state: PriceDisplayState = "unpriced"
     reference_subtotal_fen: Fen | None = None
-    reference_covered_items: list[str] = Field(default_factory=list)
-    reference_missing_items: list[str] = Field(default_factory=list)
-    reference_assumptions: list[str] = Field(default_factory=list)
-    missing: list[str] = []
-    warnings: list[str] = []
-    excluded: list[str] = []
+    reference_covered_items: tuple[str, ...] = ()
+    reference_missing_items: tuple[str, ...] = ()
+    reference_assumptions: tuple[str, ...] = ()
+    missing: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    excluded: list[str] = Field(default_factory=list)
     group: Literal["complete", "estimated", "pending", "excluded"] = "pending"
     out_minutes: int | None = None
     back_minutes: int | None = None
@@ -320,7 +320,7 @@ class Combination(Record):
     home_at: AwareDatetime | None = None
     expires_at: AwareDatetime | None = None
     frontier: bool = False
-    reasons: list[str] = []
+    reasons: list[str] = Field(default_factory=list)
 
 
 class TripReportPayload(Snapshot):

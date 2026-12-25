@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import re
+from collections.abc import Sequence
 from functools import cache
 from importlib.resources import files
 from urllib.parse import urlsplit
@@ -349,11 +350,12 @@ def _public_data(payload: TripReportPayload) -> dict:
     charge_ids = {}
     catalog = data["charge_catalog"] = []
 
-    def clean_lines(values: list[str]) -> tuple[str, ...]:
+    def clean_lines(values: Sequence[str]) -> tuple[str, ...]:
         return tuple(map(clean, values)) if values else ()
 
     data["combinations"] = []
     for c in payload.combinations:
+        references = []
         item = {
             "id": c.id,
             "out_id": c.out_id,
@@ -380,12 +382,13 @@ def _public_data(payload: TripReportPayload) -> dict:
             "expires_at": c.expires_at,
             "frontier": c.frontier,
             "reasons": clean_lines(c.reasons),
-            "charge_ids": [],
+            "charge_ids": references,
         }
         for charge in c.charges:
             reference = id(charge)
-            if reference not in charge_ids:
-                charge_ids[reference] = len(catalog)
+            index = charge_ids.get(reference)
+            if index is None:
+                index = charge_ids[reference] = len(catalog)
                 catalog.append(
                     {
                         "label": clean(charge.label),
@@ -395,7 +398,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                         "source": clean(charge.source),
                     }
                 )
-            item["charge_ids"].append(charge_ids[reference])
+            references.append(index)
         data["combinations"].append(item)
     return data
 
