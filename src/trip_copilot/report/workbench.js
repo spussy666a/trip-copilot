@@ -13,7 +13,7 @@
     const groups = {complete: "完整报价", estimated: "含估算", pending: "待核实",
         excluded: "不可行", expired: "已过期"};
     const modes = {rail: "高铁", flight: "飞机"};
-    const status = {ok: "正常", cached: "缓存", disabled: "未配置或停用", timeout: "超时",
+    const status = {ok: "正常", cached: "缓存", cache_miss: "离线未命中", disabled: "未配置或停用", timeout: "超时",
         limited: "限流", empty: "无结果", error: "异常", invalid: "解析失败",
         expired: "已过期", unauthorized: "未授权", partial: "部分返回"};
     const fmt = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 2});
@@ -152,9 +152,13 @@
             $("rerun-command").value = data.rerun_command;
         } else {
             $("rerun-hint").textContent = "无法完整还原条件或来源，请按说明重新查询。";
-            $("rerun-command").value = "请准备只含原查询条件的 trip.json，使用 --input trip.json 导入，并用 --provider 明确选择来源。";
+            $("rerun-command").value = "请把原查询条件和手填接驳保存到 trip.json，使用 --input trip.json 导入，并用 --provider 明确选择来源。";
             $("rerun-command").setAttribute("aria-label", "重查说明");
             $("copy-rerun").textContent = "复制重查说明";
+        }
+        if (!current && data.requested_sources?.length && !data.demo) {
+            $("rerun").hidden = false;
+            $("rerun").querySelector("b").textContent = "本次没有可展示的行程";
         }
         const nights = (Date.parse(query.checkout) - Date.parse(query.checkin)) / 86400000;
         $("trip").textContent = join([query.depart + " — " + query.return_date, query.adults + " 位成人",
@@ -699,9 +703,9 @@
         if (Number.isFinite(next)) timer = setTimeout(refresh, Math.min(2147483647, next - now + 1));
     }
     setup();
+    $("copy-rerun").onclick = () => copy("rerun-command");
     if (!current) return;
     $("copy").onclick = $("copy-again").onclick = () => copy();
-    $("copy-rerun").onclick = () => copy("rerun-command");
     for (const button of $("budgets").querySelectorAll("button")) {
         button.onclick = () => { budgetMode = button.dataset.budget; update(true); };
     }

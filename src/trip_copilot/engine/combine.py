@@ -423,6 +423,9 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
             )
     return TripReportPayload(
         **{key: getattr(snapshot, key) for key in Snapshot.model_fields},
+        requested_sources=snapshot.requested_sources
+        if isinstance(snapshot, TripReportPayload)
+        else None,
         generated_at=now,
         combinations=combinations,
         recommended_ids=recommended,

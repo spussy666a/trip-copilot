@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 from pydantic_core import to_json
 
+from ..config import SOURCES
 from ..models import TripQuery, TripReportPayload, parse_fen
 
 # A link is only a starting point for manual verification. Never forward a
@@ -222,7 +223,8 @@ _RERUN_FLAGS = {
 
 
 def _rerun(data: dict, original: TripQuery) -> str | None:
-    if data["demo"] or data["legacy"]:
+    sources = data["requested_sources"]
+    if not sources or data["demo"] or data["legacy"] or data["transfers"]:
         return None
     for key in ("origin", "destination", "hotel_area", "room_type"):
         value = data["query"][key]
@@ -231,17 +233,26 @@ def _rerun(data: dict, original: TripQuery) -> str | None:
     query = {key: data["query"][key] for key in _RERUN_FLAGS}
     if TripQuery.model_validate(query) != original:
         return None
-    active = {k for k, v in data["provider_status"].items() if v["status"] != "disabled"}
+    expected = set()
     args = ["uv run trip-copilot plan --no-llm"]
-    for mode in ("flight", "rail", "hotel"):
-        source = "fliggy." + mode
-        legs = {source + ".out", source + ".back"} if mode != "hotel" else {source}
-        if source in active or legs <= active:
-            if mode != "hotel" and mode not in query["modes"]:
-                return None
-            args.extend(["--provider", source])
-            active.difference_update(legs | {source})
-    if active or len(args) == 1:
+    for source in sources:
+        provider, _, part = source.partition(".")
+        if provider != "fliggy":
+            return None
+        if part == "hotel":
+            expected.add(source)
+        elif part in query["modes"]:
+            expected.update((source + ".out", source + ".back"))
+        else:
+            return None
+        args.extend(["--provider", source])
+    statuses = data["provider_status"]
+    if expected != {k for k, v in statuses.items() if v["status"] != "disabled"}:
+        return None
+    if any(
+        statuses[k]["status"] not in ("ok", "cached", "expired", "empty", "partial")
+        for k in expected
+    ):
         return None
     for key, flag in _RERUN_FLAGS.items():
         value = query[key]
@@ -329,6 +340,9 @@ def _public_data(payload: TripReportPayload) -> dict:
                     entry["quote"]["link"] = link
         else:
             data[key] = scrub(value, key)
+    requested = payload.requested_sources
+    allowed = {f"{name}.{part}" for name, parts in SOURCES.items() for part in parts} | {"amap"}
+    data["requested_sources"] = requested if set(requested or ()) <= allowed else None
     data["rerun_command"] = _rerun(data, payload.query)
     # Each sale is shared by many combinations. The HTML wire format stores
     # each sanitized charge once. The view resolves references before ranking.

@@ -218,6 +218,7 @@ class ProviderStatus(Record):
         "ok",
         "cached",
         "disabled",
+        "cache_miss",
         "timeout",
         "limited",
         "empty",
@@ -323,6 +324,7 @@ class Combination(Record):
 
 
 class TripReportPayload(Snapshot):
+    requested_sources: list[str] | None = None
     generated_at: AwareDatetime
     combinations: list[Combination] = []
     recommended_ids: list[str] = []

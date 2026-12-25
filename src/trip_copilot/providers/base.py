@@ -235,7 +235,9 @@ class Runner:
                 if self.offline
                 else ("未找到已安装的飞猪 CLI" if self.provider == "fliggy" else "未配置凭据")
             )
-            self.status[label] = ProviderStatus(status="disabled", reason=reason)
+            self.status[label] = ProviderStatus(
+                status="cache_miss" if self.offline else "disabled", reason=reason
+            )
             return None
         if self.blocked:
             self.status[label] = self.blocked.model_copy(

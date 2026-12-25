@@ -1,5 +1,6 @@
 """The report is a presentation boundary, not a second pricing engine."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -18,6 +19,7 @@ from trip_copilot.cli import app
 from trip_copilot.engine.combine import build_report
 from trip_copilot.inputs import read_snapshot
 from trip_copilot.models import CN, Charge, Combination, ProviderStatus, Snapshot, TripReportPayload
+from trip_copilot.pipeline import generate
 from trip_copilot.report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sha-ctu-weekend.json"
@@ -249,15 +251,90 @@ def test_future_schema_fails_closed(payload):
         render(payload.model_copy(update={"schema_version": 3}))
 
 
+@pytest.fixture
+def replay(tmp_path, monkeypatch):
+    async def local(tool, args):
+        if tool == "search-hotel":
+            return {"data": {"itemList": [{"name": "合成样例酒店"}]}}
+        date = args["dep-date"]
+        segment = {
+            "marketingTransportNo": "G100" if tool == "search-train" else "TC100",
+            "depStationName": args["origin"],
+            "arrStationName": args["destination"],
+            "depDateTime": f"{date} 19:00:00",
+            "arrDateTime": f"{date} 22:00:00",
+        }
+        item = {"adultPrice": 750, "journeys": [{"journeyType": "直达", "segments": [segment]}]}
+        return {"data": {"itemList": [item]}}
+
+    monkeypatch.setattr("trip_copilot.providers.fliggy.installed", lambda: local)
+
+    def run(query, prime, enabled, transfers=()):
+        snapshot = Snapshot(query=query, transfers=list(transfers))
+        if prime:
+            asyncio.run(generate(snapshot, enabled=prime, offline=False, cache_dir=tmp_path))
+        return asyncio.run(generate(snapshot, enabled=enabled, offline=True, cache_dir=tmp_path))
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "prime,enabled,missing",
+    [
+        ({"fliggy.flight"}, {"fliggy.flight", "fliggy.hotel"}, {"fliggy.hotel"}),
+        ({"fliggy.flight", "fliggy.hotel"}, {"fliggy"}, {"fliggy.rail"}),
+        ({"fliggy.flight"}, {"fliggy.flight", "rollinggo.hotel"}, {"rollinggo.hotel"}),
+        (set(), {"fliggy.flight"}, {"fliggy.flight"}),
+    ],
+)
+def test_requested_sources_survive_cache_misses(payload, replay, prime, enabled, missing):
+    report = replay(payload.query, prime, enabled)
+    public = extract(render(report))
+    assert public["rerun_command"] is None
+    assert set(public["requested_sources"]) == prime | missing
+    statuses = public["provider_status"]
+    assert statuses["amap"]["status"] == "disabled"
+    assert {
+        k.removesuffix(".out").removesuffix(".back")
+        for k, v in statuses.items()
+        if v["status"] == "cache_miss"
+    } == missing
+    assert bool(report.transports) == bool(prime)
+
+
+@pytest.mark.parametrize("sources", [{"fliggy.flight"}, {"fliggy"}])
+def test_complete_sources_and_missing_provenance(payload, replay, sources):
+    report = replay(payload.query, sources, sources)
+    public = extract(render(report))
+    expected = (
+        ["fliggy.flight"]
+        if sources == {"fliggy.flight"}
+        else ["fliggy.flight", "fliggy.hotel", "fliggy.rail"]
+    )
+    assert public["requested_sources"] == expected
+    assert sorted(re.findall(r"--provider (\S+)", public["rerun_command"])) == expected
+    assert extract(render(build_report(report, report.generated_at)))["rerun_command"]
+    old = report.model_dump(exclude={"requested_sources"})
+    assert extract(render(TripReportPayload.model_validate(old)))["rerun_command"] is None
+    del report.provider_status["fliggy.flight.out"]
+    assert extract(render(report))["rerun_command"] is None
+
+
+def test_manual_transfer_changes_cutoff_and_blocks_direct_command(payload, replay):
+    sources = {"fliggy.flight", "fliggy.hotel"}
+    payload.query.hotel_by = datetime.fromisoformat("2027-01-08T23:00+08:00")
+    plain = replay(payload.query, sources, sources)
+    assert not plain.combinations[0].excluded
+    assert extract(render(plain))["rerun_command"]
+    manual = replay(payload.query, set(), sources, [payload.transfers[1]])
+    assert any("最晚到店" in m for m in manual.combinations[0].excluded)
+    assert extract(render(manual))["rerun_command"] is None
+
+
 @pytest.mark.parametrize("area,rooms", [("春熙路", 1), ("春熙路2号", 2)])
-def test_rerun_only_repeats_public_fliggy_conditions(payload, area, rooms, tmp_path, monkeypatch):
-    payload.demo = False
-    payload.provider_status = {
-        "fliggy.flight.out": ProviderStatus(status="ok"),
-        "fliggy.flight.back": ProviderStatus(status="expired"),
-        "fliggy.hotel": ProviderStatus(status="empty"),
-        "tuniu": ProviderStatus(status="disabled"),
-    }
+def test_rerun_only_repeats_public_fliggy_conditions(
+    payload, area, rooms, tmp_path, monkeypatch, replay
+):
     payload.query.hotel_area = area
     payload.query.rooms = rooms
     payload.query.occupancy = [2] if rooms == 1 else [1, 1]
@@ -268,6 +345,9 @@ def test_rerun_only_repeats_public_fliggy_conditions(payload, area, rooms, tmp_p
     payload.query.budget_fen = 400001
     payload.query.hotel_by = datetime.fromisoformat("2027-01-09T00:30+08:00")
     payload.query.arrive_by = datetime.fromisoformat("2027-01-11T00:45+08:00")
+    payload = replay(payload.query, {"fliggy"}, {"fliggy"})
+    assert set(payload.requested_sources) == {"fliggy.flight", "fliggy.hotel"}
+    assert "fliggy.rail.out" not in payload.provider_status
     command = extract(render(payload))["rerun_command"]
     assert "--from 上海 --to 成都" in command and f"--adults 2 --rooms {rooms}" in command
     assert "--out-window 18:00-23:59 --back-window 18:00-23:59" in command
@@ -303,6 +383,8 @@ def test_rerun_only_repeats_public_fliggy_conditions(payload, area, rooms, tmp_p
 )
 def test_rerun_never_silently_drops_conditions(payload, unsupported):
     payload.demo = False
+    payload.transfers = []
+    payload.requested_sources = ["fliggy.hotel"]
     payload.provider_status = {"fliggy.hotel": ProviderStatus(status="ok")}
     payload.query = payload.query.model_copy(update=unsupported)
     public = extract(render(payload))
@@ -324,6 +406,8 @@ def test_rerun_never_silently_drops_conditions(payload, unsupported):
 )
 def test_rerun_needs_an_exact_source_selection(payload, keys):
     payload.demo = False
+    payload.transfers = []
+    payload.requested_sources = ["fliggy.hotel"]
     payload.provider_status = {key: ProviderStatus(status="ok") for key in keys}
     payload.provider_status["fliggy.rail.out"] = ProviderStatus(status="disabled")
     assert extract(render(payload))["rerun_command"] is None

@@ -23,6 +23,13 @@ async def generate(
 
     if snapshot.demo and enabled:
         raise ValueError("演示不能启用在线查询")
+    selected = channels(enabled)
+    requested = sorted(
+        provider if provider == "amap" else f"{provider}.{part}"
+        for provider, parts in selected.items()
+        for part in parts
+        if part not in ("flight", "rail") or part in snapshot.query.modes
+    )
     current = snapshot.model_copy(deep=True)
     if not snapshot.demo:
         sources = enabled - {"amap"}
@@ -67,7 +74,6 @@ async def generate(
                 current.provider_status["amap"] = ProviderStatus(
                     status="timeout", reason="接驳查询超时"
                 )
-        selected = channels(enabled)
         for provider in ("fliggy", "tuniu", "rollinggo", "amap"):
             if provider not in selected and not any(
                 x.quote.source == provider
@@ -78,6 +84,7 @@ async def generate(
                 )
         current = Snapshot.model_validate(current.model_dump())
     report = build_report(current, datetime.now(CN))
+    report.requested_sources = requested
     if not report.transports:
         report.issues.append("没有交通候选，请核对日期、时窗和已启用来源。")
     if not report.stays:
