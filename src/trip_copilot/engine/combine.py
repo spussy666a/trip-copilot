@@ -426,6 +426,22 @@ class _Builder:
             else:
                 first = None
 
+        reason = "已知费用超过预算硬上限"
+        if self.query.hard_budget:
+            minima = []
+            for pool in groups:
+                floor = min((s.bill.known for s in pool if not s.risk.excluded), default=None)
+                if pool and floor is None:
+                    return pool[0].risk.excluded[0]
+                minima.append(floor or 0)
+            spare = self.query.budget_fen - sum(minima)
+            if spare < 0:
+                return reason
+            groups = tuple(
+                [s for s in pool if s.bill.known <= floor + spare] if len(pool) > 1 else pool
+                for pool, floor in zip(groups, minima, strict=True)
+            )
+
         pools = []
         for choices in groups:
             if not choices:
@@ -450,7 +466,6 @@ class _Builder:
             return max(level for level, _ in layer)
 
         fallback = None
-        reason = "已知费用超过预算硬上限"
         complete = bool(bundles or (outgoing and returning and rooms))
         for layer in sorted(product(*pools), key=level_of):
             level = level_of(layer)
