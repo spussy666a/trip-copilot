@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CN = ZoneInfo("Asia/Shanghai")
-Fen = Annotated[int, Field(strict=True, ge=0, le=10**12)]
+MAX_FEN = 10**12
+Fen = Annotated[int, Field(strict=True, ge=0, le=MAX_FEN)]
 Count = Annotated[int, Field(strict=True, ge=1, le=99)]
 Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,96}$")]
 Name = Annotated[str, Field(min_length=1, max_length=160)]
@@ -28,7 +29,7 @@ def parse_fen(raw: object, currency: str | None = "CNY") -> int | None:
     if not re.fullmatch(r"(?:¥|￥|CNY)?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,11})(?:\.\d{1,2})?元?", s):
         return None
     result = int(Decimal(re.sub(r"[^\d.]", "", s)) * 100)
-    return result if result <= 10**12 else None
+    return result if result <= MAX_FEN else None
 
 
 class Record(BaseModel):

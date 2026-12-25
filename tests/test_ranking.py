@@ -173,6 +173,87 @@ def test_station_pair_survives_when_neither_cheapest_nor_earliest():
     assert any(c.out_id == "out1.15" and c.back_id == "back1.15" for c in report.combinations)
 
 
+@pytest.mark.parametrize("expired_peer", [False, True])
+def test_expired_leads_cannot_displace_the_only_current_departure(expired_peer):
+    s = many_offers(21, 1)
+    s.transports = s.transports[:22]
+    for i, t in enumerate(s.transports[:21]):
+        t.mode = "flight"
+        t.quote.basis = "lead"
+        t.quote.available = None
+        t.quote.amount_fen = 75000 if i == 20 else 20000
+        t.quote.expires_at = NOW + timedelta(minutes=5) if i == 20 else NOW
+        t.arrive_at += timedelta(minutes=2 * i)
+    if expired_peer:
+        s.transports[-1].quote.expires_at = NOW
+    report = build_report(s, NOW)
+    assert len(report.combinations) == 20
+    current = [c for c in report.combinations if c.out_id == "out1.20"]
+    assert len(current) == 1 and current[0].reference_subtotal_fen == 150000
+    assert not report.recommended_ids
+    if expired_peer:
+        assert all(c.expires_at <= NOW and not c.frontier for c in report.combinations)
+    else:
+        assert report.selected_id == current[0].id
+
+
+def test_expired_stays_only_fill_spare_places_and_all_expired_never_rank():
+    s = many_offers(1, 11)
+    for room in s.stays[:10]:
+        room.quote.expires_at = NOW
+    s.stays[-1].quote.available = None
+    s.stays[-1].quote.basis = "lead"
+    s.stays[-1].quote.amount_fen = None
+    report = build_report(s, NOW)
+    assert len(report.combinations) == 10
+    assert any(c.stay_id == "stay1.10" and not c.expires_at for c in report.combinations)
+    assert report.selected_id.endswith("|stay1.10|")
+    s.stays[-1].quote.expires_at = NOW
+    for ticket in s.transports:
+        ticket.quote.expires_at = NOW
+    report = build_report(s, NOW)
+    assert len(report.combinations) == 10
+    assert not report.recommended_ids
+    assert all(c.expires_at <= NOW and not c.frontier for c in report.combinations)
+
+
+def test_trial_skips_expired_pair_before_accepting_a_current_pair():
+    s = many_offers(21, 1)
+    s.transports = s.transports[:23]
+    for t in s.transports:
+        t.mode = "flight"
+    early, later = s.transports[-2:]
+    early.quote.expires_at = NOW
+    early.quote.amount_fen = 20000
+    later.quote.amount_fen = 80000
+    s.query.hard_budget = True
+    s.query.budget_fen = 300000
+    s.transports[20].quote.basis = "lead"
+    s.transports[20].quote.amount_fen = 75000
+    s.transports[20].arrive_at += timedelta(minutes=40)
+    report = build_report(s, NOW)
+    usable = [c for c in report.combinations if not c.expires_at and not c.excluded]
+    assert [(c.out_id, c.back_id) for c in usable] == [("out1.20", later.quote.id)]
+
+
+@pytest.mark.parametrize(
+    "mode,rename,expected",
+    [("rail", False, 2), ("rail", True, 2), ("flight", False, 0), ("flight", True, 1)],
+)
+def test_station_matching_checks_mode_at_both_ends(mode, rename, expected):
+    sample = many_offers(1, 1)
+    out, back = sample.transports
+    back.mode = mode
+    back.origin = out.destination + ("站" if rename else "")
+    back.destination = out.origin
+    (choice,) = build_report(sample, NOW).combinations
+    warnings = [w for w in choice.warnings if "分别安排接驳" in w]
+    assert len(warnings) == expected
+    if mode == "rail":
+        assert all("机场与车站不同" in w for w in warnings)
+        assert any("出发地" in w for w in warnings) and any("目的地" in w for w in warnings)
+
+
 @pytest.mark.parametrize("constraint", ["hotel_by", "arrive_by", "hold", "hard_budget", "transfer"])
 def test_hard_constraints_precede_limit(constraint):
     s = many_offers(25, 1)

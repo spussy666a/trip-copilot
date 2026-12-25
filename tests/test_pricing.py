@@ -325,3 +325,36 @@ def test_no_offer_and_legacy_regression(sample):
     subtotals = [c.known_fen for c in report.combinations]
     assert min(subtotals) == 166400 and max(subtotals) == 234000
     assert all(c.total_fen is None and c.back_id is None for c in report.combinations)
+
+
+@pytest.mark.parametrize(
+    "adults,outbound,inbound,expected",
+    [
+        (2, 500_000_000_000, None, 10**12),
+        (2, 500_000_000_001, None, None),
+        (2, 499_999_999_999, 1, 10**12),
+        (1, 10**12, 1, None),
+    ],
+)
+def test_reference_limit_is_local_to_combination(sample, adults, outbound, inbound, expected):
+    sample.query.adults = adults
+    sample.query.occupancy = [adults]
+    sample.query.bags_kg = [0] * adults
+    out, back = sample.transports
+    for t, amount in ((out, outbound), (back, inbound)):
+        t.quote.adults = adults
+        t.quote.basis = "lead"
+        t.quote.amount_fen = amount
+    normal = out.model_copy(deep=True)
+    normal.quote.id = "normal"
+    normal.quote.amount_fen = 75000
+    sample.transports.append(normal)
+    choices = {c.out_id: c for c in build_report(sample, NOW).combinations}
+    c = choices[out.quote.id]
+    assert c.reference_subtotal_fen == expected
+    assert choices["normal"].reference_subtotal_fen == adults * (75000 + (inbound or 0))
+    assert c.total_fen is None and c.balance_fen is None
+    if expected is None:
+        assert c.price_display_state == "unpriced"
+        assert any("上限" in item for item in c.reference_missing_items)
+        assert not c.reference_covered_items

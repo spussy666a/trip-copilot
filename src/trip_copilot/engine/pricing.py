@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import TypedDict
 
 from ..models import (
+    MAX_FEN,
     Bundle,
     Charge,
     PriceDisplayState,
@@ -52,11 +53,15 @@ def reference_summary(
     fares = [bill for bill in bills if bill.reference_fen is not None]
     if not fares:
         return {"reference_missing_items": missing}
+    subtotal = sum(b.reference_fen for b in fares)
+    if subtotal > MAX_FEN:
+        missing.append("票面参考小计超过金额上限，请单独核对票价和人数")
+        return {"reference_missing_items": missing}
     assumptions = ["按单人票面价乘成人数，假设每人同价。未计行李加价，同价库存待核实。"]
     if charges:
         assumptions.append("账单已列费用另计，不含在参考小计内。")
     return {
-        "reference_subtotal_fen": sum(b.reference_fen for b in fares),
+        "reference_subtotal_fen": subtotal,
         "reference_covered_items": [b.reference_detail for b in fares],
         "reference_missing_items": missing,
         "reference_assumptions": assumptions,

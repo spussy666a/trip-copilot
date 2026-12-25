@@ -28,6 +28,27 @@ def test_legacy():
     assert all(t.direction == "out" for t in s.transports) and len(s.provider_status) == 6
 
 
+def test_cli_keeps_other_combinations_on_reference_overflow(tmp_path):
+    sample = read_snapshot(SAMPLE, {})
+    normal = sample.transports[0]
+    normal.quote.basis = "lead"
+    large = normal.model_copy(deep=True)
+    large.quote.id = "large"
+    large.quote.amount_fen = 10**12
+    sample.transports.append(large)
+    src = tmp_path / "offers.json"
+    src.write_text(sample.model_dump_json(), encoding="utf8")
+    dest = tmp_path / "report.html"
+    result = CliRunner().invoke(
+        app, ["plan", "--input", str(src), "--offline", "--output", str(dest)]
+    )
+    assert result.exit_code == 0 and "2 组" in result.stdout
+    html = dest.read_text(encoding="utf8")
+    assert "超过金额上限" in html
+    assert '"reference_subtotal_fen":130000' in html
+    assert '"reference_subtotal_fen":null' in html
+
+
 @pytest.mark.parametrize(
     "args,field",
     [

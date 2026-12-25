@@ -33,6 +33,7 @@ from .risk import (
     check_departure,
     check_room,
     check_sale,
+    expired,
     journey,
     station_changes,
 )
@@ -68,6 +69,7 @@ def _limit(
     issues: list[str],
     trials: Callable[[Sale], Iterator[Combination]],
     paired: set[str],
+    now: datetime,
 ) -> list[Sale]:
     if len(sales) <= limit:
         return sales
@@ -75,25 +77,32 @@ def _limit(
     rejected = Counter()
     for sale in sales:
         rejection = next(iter(sale.risk.excluded), None)
+        stale = expired(sale.risk.expires_at, now)
+        history_only = False
         if not rejection:
             for c in trials(sale):
-                if not c.excluded:
-                    rejection = None
+                if c.excluded:
+                    if not history_only:
+                        rejection = c.excluded[0]
+                    continue
+                rejection = None
+                history_only = expired(c.expires_at, now)
+                if not history_only or stale:
                     break
-                rejection = c.excluded[0]
         if rejection:
             rejected[rejection] += 1
             continue
         quality = 2 if sale.price is None else int(sale.risk.pending or bool(sale.bill.missing))
-        strata[quality, getattr(sale.item, "mode", "")].append(sale)
+        priority = (history_only, stale, quality)
+        strata[priority, getattr(sale.item, "mode", "")].append(sale)
 
     selected = {}
-    for level in (0, 1, 2):
+    for level in sorted({priority for priority, _ in strata}):
         orders = []
-        for quality, mode in sorted(strata):
-            if quality != level:
+        for priority, mode in sorted(strata):
+            if priority != level:
                 continue
-            group = strata[quality, mode]
+            group = strata[priority, mode]
             orders.append(sorted(group, key=lambda s: (s.price, s.item.quote.id)))
             if mode:
                 early = sorted(group, key=lambda s: (s.item.arrive_at, s.item.quote.id))
@@ -115,7 +124,7 @@ def _limit(
     issues.append(
         f"{name}共 {len(sales)} 条，硬约束过滤 {removed} 条"
         + (f"（{detail}）" if detail else "")
-        + f"，按方式、价格、到达时间和往返站点分层保留 {len(retained)} 条，"
+        + f"，按有效期、方式、价格、到达时间和往返站点分层保留 {len(retained)} 条，"
         f"超出上限截断 {len(selected) - len(retained)} 条"
     )
     if not selected:
@@ -334,11 +343,16 @@ class _Builder:
                 other = [peer] if peer else []
                 sides = ([sale], other) if direction == "out" else (other, [sale])
                 for candidate in self._separate(*sides, rooms):
-                    if not candidate.excluded and peer and not station_changes(t, peer.item):
+                    if (
+                        not candidate.excluded
+                        and not expired(candidate.expires_at, self.now)
+                        and peer
+                        and not station_changes(t, peer.item)
+                    ):
                         paired.add(t.quote.id)
                     yield candidate
 
-        return _limit(group, 20, DIRECTION[direction], self.issues, trials, paired)
+        return _limit(group, 20, DIRECTION[direction], self.issues, trials, paired, self.now)
 
     def generate(self) -> list[Combination]:
         independent = [self._sale(t) for t in self.snapshot.transports if t.separate]
@@ -357,11 +371,11 @@ class _Builder:
         def bundle_trials(sale):
             return self._bundled([sale], rooms)
 
-        rooms = _limit(rooms, 10, "住宿", self.issues, room_trials, set())
+        rooms = _limit(rooms, 10, "住宿", self.issues, room_trials, set(), self.now)
         outgoing = self._limit_direction(outgoing, returning, rooms, "out")
         returning = self._limit_direction(returning, outgoing, rooms, "back")
-        tickets = _limit(tickets, 20, "联票", self.issues, bundle_trials, set())
-        packages = _limit(packages, 20, "套餐", self.issues, bundle_trials, set())
+        tickets = _limit(tickets, 20, "联票", self.issues, bundle_trials, set(), self.now)
+        packages = _limit(packages, 20, "套餐", self.issues, bundle_trials, set(), self.now)
         results = []
         if outgoing or returning or (rooms and not tickets):
             results.extend(self._separate(outgoing, returning, rooms))
@@ -395,7 +409,7 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
                     for c in combinations
                     if c.group == "pending"
                     and c.reference_subtotal_fen is not None
-                    and (not c.expires_at or c.expires_at > now)
+                    and not expired(c.expires_at, now)
                 ),
                 None,
             )
@@ -403,7 +417,10 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
             else recommended[0]
         )
         if not selected and combinations:
-            selected = combinations[0].id
+            selected = next(
+                (c.id for c in combinations if not expired(c.expires_at, now) and not c.excluded),
+                combinations[0].id,
+            )
     return TripReportPayload(
         **{key: getattr(snapshot, key) for key in Snapshot.model_fields},
         generated_at=now,

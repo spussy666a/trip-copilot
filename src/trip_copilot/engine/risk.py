@@ -29,6 +29,10 @@ class Risk:
             self.expires_at = other.expires_at
 
 
+def expired(expires_at: datetime | None, now: datetime) -> bool:
+    return expires_at is not None and expires_at <= now
+
+
 def check_sale(snapshot: Snapshot, item: Product, now: datetime) -> Risk:
     """Use only the seller of this particular ticket, room or whole package."""
     query, quote = snapshot.query, item.quote
@@ -44,7 +48,7 @@ def check_sale(snapshot: Snapshot, item: Product, now: datetime) -> Risk:
         local_expiry = quote.observed_at + ttl
         if not risk.expires_at or local_expiry < risk.expires_at:
             risk.expires_at = local_expiry
-    if risk.expires_at is not None and risk.expires_at <= now:
+    if expired(risk.expires_at, now):
         risk.verify(f"{label}报价已过期，仅供复盘")
     status = snapshot.provider_status.get(quote.source)
     if status and status.status not in ("ok", "cached"):
@@ -97,18 +101,21 @@ def check_departure(query: TripQuery, t: TransportOffer, now: datetime | None) -
 
 
 def station_changes(out: TransportOffer, back: TransportOffer) -> list[str]:
-    if out.origin == back.destination and out.destination == back.origin:
+    same_mode = out.mode == back.mode
+    if same_mode and out.origin == back.destination and out.destination == back.origin:
         return []
-    kind = "异机场" if out.mode == back.mode == "flight" else "异车站"
-    if out.mode != back.mode:
+    kind = "异机场" if out.mode == "flight" else "异车站"
+    out_kind = back_kind = ""
+    if not same_mode:
         kind = "机场与车站不同"
+        out_kind, back_kind = ("机场", "车站") if out.mode == "flight" else ("车站", "机场")
     return [
-        f"往返{kind} · {side}为{a}和{b}，请分别安排接驳"
+        f"往返{kind} · {side}为{out_kind}{a}和{back_kind}{b}，请分别安排接驳"
         for side, a, b in (
             ("出发地", out.origin, back.destination),
             ("目的地", out.destination, back.origin),
         )
-        if a != b
+        if not same_mode or a != b
     ]
 
 
