@@ -230,6 +230,9 @@ class ProviderStatus(Record):
     retry_at: AwareDatetime | None = None
     missing_fields: list[str] = []
     calls: int = Field(default=0, ge=0)
+    upstream_window: str | None = Field(default=None, pattern=r"^[0-9]{2}-[0-9]{2}$")
+    upstream_count: int | None = Field(default=None, ge=0)
+    possibly_truncated: bool = False
 
 
 class Snapshot(Record):

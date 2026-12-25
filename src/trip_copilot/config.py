@@ -4,6 +4,7 @@ from pathlib import Path
 
 DEFAULT_CACHE = Path(".cache/trip-copilot")
 DEFAULT_OUTPUT = Path("outputs")
+FLIGGY_VERIFIED_NODE_MAJOR = 22
 
 SOURCES = {
     "fliggy": {"flight", "rail", "hotel"},

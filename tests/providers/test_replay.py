@@ -93,6 +93,62 @@ def fake_flyai(calls):
     return call
 
 
+async def test_fliggy_windows_and_minute_filter(snapshot, monkeypatch):
+    snapshot.query.out_window = "18:45-19:55"
+    snapshot.query.back_window = "20:00-22:15"
+    calls = []
+
+    async def search(tool, args):
+        calls.append((tool, args))
+        items = [
+            fly_item(args["dep-date"], "flight" if tool == "search-flight" else "rail")
+            for _ in range(10)
+        ]
+        for item in items:
+            if args["origin"] == "上海":
+                item["journeys"][0]["segments"][0]["depDateTime"] = args["dep-date"] + " 18:44"
+        return {"data": {"itemList": items}}
+
+    monkeypatch.setattr(fliggy, "installed", lambda: search)
+    result = await run(snapshot, {"fliggy.flight", "fliggy.rail"})
+    assert len(calls) == 4
+    for _, args in calls:
+        hours = ("18", "19") if args["origin"] == "上海" else ("20", "22")
+        assert (args["dep-hour-start"], args["dep-hour-end"]) == hours
+    assert {t.direction for t in result.transports} == {"back"}
+    for key, status in result.provider_status.items():
+        assert status.upstream_window == ("18-19" if key.endswith("out") else "20-22")
+        assert status.upstream_count == 10 and status.possibly_truncated
+        assert status.status == ("empty" if key.endswith("out") else "ok")
+
+
+def test_fliggy_fares_quantity_and_arrival_identity(snapshot):
+    q = snapshot.query
+    data = []
+    for station, minute in [("双流", "10"), ("天府", "10"), ("天府", "15")]:
+        row = fly_item(str(q.depart), "flight")
+        segment = row["journeys"][0]["segments"][0]
+        segment.update(arrStationName=station, arrDateTime=f"{q.depart} 23:{minute}")
+        row.update(adultPrice="", ticketPrice="750.00", price="7xx", quantity="3")
+        data.append(row)
+    p = page()
+    fliggy.parse_travel(p, {"data": {"itemList": data}}, q, "flight", "out")
+    assert len({t.quote.id for t in p.offers}) == 3
+    for t in p.offers:
+        assert t.quote.amount_fen == 75000 and t.quote.basis == "lead"
+        assert t.quote.reference_quantity == 3 and t.quote.available is None
+    train = fly_item(str(q.depart), "rail")
+    train.update(ticketPrice="300", price="7xx")
+    fliggy.parse_travel(p, {"data": {"itemList": [train]}}, q, "rail", "out")
+    assert p.offers[-1].quote.amount_fen == 40000
+    train.update(ticketPrice=None, adultPrice=None)
+    fliggy.parse_travel(p, {"data": {"itemList": [train]}}, q, "rail", "out")
+    assert p.offers[-1].quote.raw_price == "7xx" and p.offers[-1].quote.amount_fen is None
+    hotel = {"name": "旅店", "price": "¥1xx", "quantity": 2}
+    fliggy.parse_hotels(p, {"data": {"itemList": [hotel]}}, q)
+    assert p.offers[-1].quote.reference_quantity == 2 and p.offers[-1].quote.available is None
+
+
 def tn_flight(day):
     return {
         "flightNumber": "TC1234",

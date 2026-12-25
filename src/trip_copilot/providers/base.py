@@ -20,6 +20,10 @@ TOTAL_SECONDS = 13
 PARSE_ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
 
 
+class QueryFailure(RuntimeError):
+    """Safe channel diagnostic produced by a provider adapter."""
+
+
 def local(value: str) -> datetime:
     if not isinstance(value, str) or len(value) < 16:
         raise ValueError("需要完整日期时间")
@@ -80,6 +84,8 @@ class Page(Record):
     hotel_ids: list[int] = []
     skipped: int = 0
     reason: str = ""
+    upstream_count: int | None = None
+    possibly_truncated: bool = False
 
     def quote(self, provider, identity, price, *, currency=None, **kwargs) -> Quote:
         if price is not None and type(price) not in (float, int, str):
@@ -132,6 +138,8 @@ class Page(Record):
             reason=reason,
             observed_at=self.observed_at,
             missing_fields=sorted(missing),
+            upstream_count=self.upstream_count,
+            possibly_truncated=self.possibly_truncated,
         )
 
 
@@ -254,6 +262,8 @@ class Runner:
         except PARSE_ERRORS:
             status.status = "invalid"
             status.reason = "响应格式不符，未采用"
+        except QueryFailure as exc:
+            status.reason = str(exc)
         except (httpx.HTTPError, RuntimeError):
             status.reason = "供应商查询失败"
         return None

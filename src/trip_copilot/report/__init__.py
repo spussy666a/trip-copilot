@@ -154,6 +154,9 @@ _PUBLIC = {
             "retry_at",
             "missing_fields",
             "calls",
+            "upstream_window",
+            "upstream_count",
+            "possibly_truncated",
         }
     },
     "issues": True,
@@ -284,6 +287,8 @@ def _public_data(payload: TripReportPayload) -> dict:
                     entry["quote"]["reference"] = (
                         f"{unit_price // 100}.{unit_price % 100:02} {currency}"
                     )
+                elif re.fullmatch(r"[¥￥]?[0-9]{1,5}[xX]{1,3}", quote.raw_price or ""):
+                    entry["quote"]["raw_price"] = quote.raw_price
                 link = _safe_link(entry["quote"].pop("link", None))
                 entry.update(scrub(entry, key))
                 if link:

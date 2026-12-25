@@ -86,6 +86,14 @@ def test_candidate_shows_unit_price_without_inventing_currency(payload):
     assert "raw_price" not in entry
 
 
+@pytest.mark.parametrize("raw", ["7xx", "¥1xx", "7xx PRIVATE", "¥1xx<script>", "123456789xx"])
+def test_only_short_price_masks_are_exported(payload, raw):
+    quote = payload.stays[0].quote
+    quote.basis, quote.raw_price, quote.amount_fen = "lead", raw, None
+    entry = extract(render(payload))["stays"][0]["quote"]
+    assert entry.get("raw_price") == (raw if raw in ("7xx", "¥1xx") else None)
+
+
 def test_self_contained_and_deterministic(payload):
     html = render(payload)
     assert html == render(payload)
