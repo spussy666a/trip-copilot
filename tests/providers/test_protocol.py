@@ -12,7 +12,8 @@ import httpx
 import pytest
 
 from trip_copilot.models import Snapshot, TripQuery
-from trip_copilot.providers import collect, fliggy
+from trip_copilot.pipeline import generate
+from trip_copilot.providers import base, collect, fliggy
 from trip_copilot.providers.fliggy import CLI, check_node_runtime
 from trip_copilot.providers.mcp import Client, Limited
 
@@ -377,6 +378,7 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
         pytest.skip("Needs local Node for process cleanup")
     entry = tmp_path / "pipes.cjs"
     entry.write_text(
+        'process.stderr.write("!");'
         'process.stdout.write(\'{"status":0}\' + " ".repeat(1048576));'
         'process.stderr.write("x".repeat(1048576));setInterval(()=>{},1000);',
         encoding="utf8",
@@ -388,7 +390,8 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
     processes = []
     create = asyncio.create_subprocess_exec
     primary = OSError("pipe failed")
-    deadline = asyncio.timeout(6)
+    deadline = asyncio.timeout(None)
+    injected = []
     exited = asyncio.Event()
 
     class Child(Process):
@@ -403,13 +406,18 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
             return self.returncode
 
     async def launch(*args, **kwargs):
-        proc = await create(*args, **kwargs) if real else Child(stderr=b"abc", code=None)
-        processes.append(proc)
-        stream = proc.stderr if fault == "stderr" else proc.stdout
-        read = stream.read
+        try:
+            async with asyncio.timeout(15):
+                proc = await create(*args, **kwargs) if real else Child(stderr=b"abc", code=None)
+                processes.append(proc)
+                stream = proc.stderr if fault == "stderr" else proc.stdout
+                assert await stream.read(1), "child exited before fault injection"
+        except OSError as exc:
+            pytest.fail(f"child startup failed before fault injection ({type(exc).__name__})")
+        deadline.reschedule(loop.time() + 6)
 
         async def fail(*args):
-            await read(1)
+            injected.append(fault)
             if fault == "cancel":
                 raise asyncio.CancelledError
             if fault == "timeout":
@@ -432,10 +440,12 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
         with pytest.raises(error) as caught:
             async with deadline:
                 await CLI(node or "node", entry).call("search-flight", {})
+        assert injected == [fault]
+        assert deadline.expired() == (fault == "timeout")
         if error is OSError:
             assert caught.value is primary
         loads.assert_not_called()
-        assert processes[0].returncode is not None
+        assert processes[0].returncode is not None, "child not reaped after injection"
         await asyncio.sleep(0)
         assert not asyncio.all_tasks() - before
         assert errors == []
@@ -448,3 +458,93 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
                 else:
                     exited.set()
                 await proc.wait()
+
+
+async def launch_report(case, tmp_path, monkeypatch):
+    entered = []
+
+    async def launch(*args, **kwargs):
+        entered.append(args[2])
+        if case in ("inner", "batch"):
+            await asyncio.Event().wait()
+        if case == "failed":
+            raise OSError("synthetic")
+        return Process()
+
+    runtime = None if case == "rejected" else "Node v22.24.0"
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: runtime)
+    monkeypatch.setattr(fliggy, "installed", lambda: CLI("node", "local.cjs"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(base, "SEARCH_SECONDS", 0.2 if case == "inner" else 8)
+    sample = Snapshot(
+        query=TripQuery(
+            origin="上海",
+            destination="成都",
+            depart="2027-01-08",
+            return_date="2027-01-10",
+            out_window="18:30-20:00",
+        )
+    )
+    report = await generate(
+        sample,
+        enabled={"fliggy.flight"},
+        offline=False,
+        cache_dir=tmp_path,
+        timeout=0.3 if case == "batch" else 2,
+    )
+    assert len(entered) == {"rejected": 0, "failed": 1}.get(case, 2)
+    return report
+
+
+@pytest.mark.parametrize("case", ["inner", "batch", "failed", "rejected", "started"])
+async def test_launch_progress_survives_generate(case, tmp_path, monkeypatch):
+    report = await launch_report(case, tmp_path, monkeypatch)
+    assert report.requested_sources == ["fliggy.flight"]
+    status = report.provider_status["providers" if case == "batch" else "fliggy.flight.out"]
+    assert status.attempts == (None if case == "batch" else 1)
+    assert status.calls == (None if case in ("inner", "batch") else int(case == "started"))
+    assert status.upstream_window == ("18-20" if case == "started" else None)
+    if case in ("inner", "batch"):
+        assert status.status == "timeout"
+
+
+@pytest.mark.skipif(not shutil.which("node") or not os.getenv("CHROME_PATH"), reason="Needs Chrome")
+def test_launch_progress_in_offline_reports(tmp_path, monkeypatch):
+    from trip_copilot.report import render
+
+    files = []
+    for case in ("inner", "batch", "failed", "rejected", "started"):
+        report = asyncio.run(launch_report(case, tmp_path / case, monkeypatch))
+        file = tmp_path / f"{case}.html"
+        file.write_text(render(report), encoding="utf8")
+        files.append(str(file))
+    program = r"""
+const assert = require("node:assert/strict");
+const {pathToFileURL} = require("node:url");
+const {chromium} = require("playwright-core");
+(async()=>{
+    const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,
+        args:["--disable-background-networking","--disable-sync"]});
+    try {
+        const page=await browser.newPage({offline:true,serviceWorkers:"block"});
+        await page.route(/^https?:/,route=>route.abort());
+        for (const [i,file] of process.argv.slice(1).entries()) {
+            await page.goto(pathToFileURL(file).href);
+            const row=page.locator(".source").filter({hasText:i===1?"providers":"fliggy.flight.out"});
+            const count=i<2?"飞猪 CLI 启动状态未确认":"实际启动飞猪 CLI "+Number(i===4)+" 次";
+            const text=await row.innerText();
+            const sources=await page.locator("#provider-status").innerText();
+            assert.ok(text.includes(count));
+            assert.ok((await page.locator("#source-link").getAttribute("title")).includes(count));
+            if(i!==1) assert.match(text,/尝试 1 次/);
+            if(i<2){
+                assert.ok((await page.locator("#issues").innerText()).includes(count));
+                assert.doesNotMatch(sources,/调用 0 次|实际启动/);
+            }
+            if(i===4) assert.match(text,/已下发出发小时 18-20/);
+            else assert.doesNotMatch(sources,/出发小时/);
+        }
+    } finally { await browser.close(); }
+})().catch(e=>{console.error(e.message);process.exitCode=1});
+"""
+    subprocess.run(["node", "-e", program, *files], check=True, timeout=60)

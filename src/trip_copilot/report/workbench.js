@@ -152,11 +152,11 @@
             $("rerun-command").value = data.rerun_command;
         } else {
             $("rerun-hint").textContent = "无法完整还原条件或来源，请按说明重新查询。";
-            $("rerun-command").value = "请把原查询条件和手填接驳保存到 trip.json，使用 --input trip.json 导入，并用 --provider 明确选择来源。";
+            $("rerun-command").value = "请把原查询条件、本地报价和手填接驳保存到 trip.json，使用 --input trip.json 导入，并用 --provider 明确选择来源。";
             $("rerun-command").setAttribute("aria-label", "重查说明");
             $("copy-rerun").textContent = "复制重查说明";
         }
-        if (!current && data.requested_sources?.length && !data.demo) {
+        if (!current) {
             $("rerun").hidden = false;
             $("rerun").querySelector("b").textContent = "本次没有可展示的行程";
         }
@@ -195,7 +195,8 @@
         const degraded = providers.filter(([, p]) => !["ok", "cached"].includes(p.status)).length;
         $("source-link").textContent = join(["来源 " + providers.length,
             degraded && degraded + " 项受限"]) + " ↓";
-        $("source-link").title = providers.map(([name,p]) => name + " · " + status[p.status]).join(" / ");
+        const details = [];
+        const unknown = new Set();
         $("source-time").textContent = "采集时间 · UTC+8";
         const times = [];
         if (providers.some(([, p]) => p.attempts != null))
@@ -204,10 +205,22 @@
             const row = div(null, "source");
             row.append(node("b", name), tag(status[p.status],
                 ["ok","cached"].includes(p.status) ? "" : "warn"));
-            const count = p.attempts == null ? "调用 " + p.calls + " 次"
-                : "尝试 " + p.attempts + " 次，实际启动飞猪 CLI " + p.calls + " 次";
+            const batchTimeout = name === "providers" && p.status === "timeout";
+            const fliggy = name.startsWith("fliggy.") ||
+                (batchTimeout && data.requested_sources?.some(s => s.startsWith("fliggy.")));
+            let count = "";
+            if (p.calls == null || batchTimeout) {
+                const message = fliggy ? "飞猪 CLI 启动状态未确认" : "调用次数未确认";
+                unknown.add(message);
+                count = p.attempts == null ? message : "尝试 " + p.attempts + " 次，" + message;
+            } else if (p.status !== "disabled" || p.calls) {
+                count = p.attempts == null ? "调用 " + p.calls + " 次"
+                    : "尝试 " + p.attempts + " 次，实际启动飞猪 CLI " + p.calls + " 次";
+            }
+            details.push(join([name, status[p.status], count]));
+            const hours = !batchTimeout && p.calls != null && p.upstream_window;
             const windowLabel = p.calls ? "已下发出发小时 " : "缓存原请求出发小时 ";
-            row.append(div(join([p.reason, p.upstream_window && windowLabel + p.upstream_window,
+            row.append(div(join([p.reason, hours && windowLabel + hours,
                 p.upstream_count != null && "返回 " + p.upstream_count + " 条",
                 p.possibly_truncated && "渠道列表可能截断，仍按所选分钟筛选",
                 p.observed_at && date(p.observed_at, true),
@@ -216,6 +229,8 @@
             $("provider-status").append(row);
             if (p.observed_at) times.push(Date.parse(p.observed_at));
         }
+        $("source-link").title = details.join(" / ");
+        for (const message of unknown) note($("issues"), message + "。");
         if (!providers.length) note($("provider-status"), "未提供来源状态。");
         for (const item of [...data.transports, ...data.stays, ...data.bundles]) {
             times.push(Date.parse(item.quote.observed_at));

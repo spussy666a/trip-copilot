@@ -365,9 +365,29 @@ class _Builder:
                 return False
         return True
 
+    def _trial(self, out, back, room, ticket) -> Combination | str | None:
+        sales = [s for s in (out, back, ticket, room) if s]
+        if self.query.hard_budget and sum(s.bill.known for s in sales) > self.query.budget_fen:
+            return None
+        bundle = ticket and ticket.item
+        return self._probe(
+            sales,
+            bundle.out_id if bundle else out and out.item.quote.id,
+            bundle.back_id if bundle else back and back.item.quote.id,
+            (bundle and bundle.stay_id) or (room and room.item.quote.id),
+            bundle,
+        )
+
     def _witness(self, outgoing=(), returning=(), rooms=(), bundles=()) -> Combination | str:
+        groups = outgoing, returning, rooms, bundles
+        first = tuple(choices[0] if choices else None for choices in groups)
+        if all(not s.risk.excluded and not expired(s.risk.expires_at, self.now) for s in first if s):
+            match = self._trial(*first)
+            if isinstance(match, Combination) and not expired(match.expires_at, self.now):
+                return match
+
         pools = []
-        for choices in (outgoing, returning, rooms, bundles):
+        for choices in groups:
             if not choices:
                 pools.append([(False, [None])])
                 continue
@@ -394,20 +414,9 @@ class _Builder:
                 if floor > self.query.budget_fen:
                     continue
             for out, back, room, ticket in product(*groups):
-                sales = [s for s in (out, back, ticket, room) if s]
-                if (
-                    self.query.hard_budget
-                    and sum(s.bill.known for s in sales) > self.query.budget_fen
-                ):
+                match = self._trial(out, back, room, ticket)
+                if match is None:
                     continue
-                bundle = ticket and ticket.item
-                match = self._probe(
-                    sales,
-                    bundle.out_id if bundle else out and out.item.quote.id,
-                    bundle.back_id if bundle else back and back.item.quote.id,
-                    (bundle and bundle.stay_id) or (room and room.item.quote.id),
-                    bundle,
-                )
                 if isinstance(match, str):
                     reason = match
                 elif historical or not expired(match.expires_at, self.now):
@@ -534,6 +543,7 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
         requested_sources=snapshot.requested_sources
         if isinstance(snapshot, TripReportPayload)
         else None,
+        has_local_offers=isinstance(snapshot, TripReportPayload) and snapshot.has_local_offers,
         generated_at=now,
         combinations=combinations,
         recommended_ids=recommended,

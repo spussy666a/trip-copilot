@@ -156,18 +156,23 @@ class CLI:
             if not v or v.startswith("-") or re.search(r"[\x00-\x1f]", v):
                 raise ValueError("飞猪参数无效")
             argv.extend(["--" + k, v])
-        proc = await asyncio.create_subprocess_exec(
-            *self.command,
-            tool,
-            *argv,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_environment(),
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *self.command,
+                tool,
+                *argv,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=_environment(),
+            )
+        except (asyncio.CancelledError, TimeoutError):
+            if status is not None:
+                status.calls = None
+            raise
         tasks = []
         try:
-            if status is not None:
+            if status is not None and status.calls is not None:
                 status.calls += 1
             tasks.append(asyncio.create_task(proc.stdout.read()))
             tasks.append(asyncio.create_task(_read_stderr(proc.stderr)))

@@ -354,3 +354,17 @@ def test_expired_transfer_start_reuses_history_until_a_live_route_is_found(monke
     assert calls <= len(report.combinations) + 2 * (42 + 11)
     assert report.recommended_ids
     assert all(key.startswith("out1.20|") for key in report.recommended_ids)
+
+
+def test_live_trials_create_routes_only_for_examined_pairs():
+    sample = many_offers(60, 60)
+    sample.demo = False
+    for item in [*sample.transports, *sample.stays]:
+        item.quote.observed_at = NOW
+        if hasattr(item, "mode"):
+            item.mode = "flight"
+    builder = _Builder(sample, NOW)
+    results = builder.generate()
+    assert len(results) == 4000
+    assert all(not c.excluded and c.expires_at > NOW for c in results)
+    assert len(builder.routes) <= 600

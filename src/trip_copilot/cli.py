@@ -138,6 +138,7 @@ def plan(
                 routes=route_data if routes else [],
             )
         )
+        payload.has_local_offers = bool(s.transports or s.stays or s.bundles)
         html = render(payload)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf-8", newline="\n") as f:

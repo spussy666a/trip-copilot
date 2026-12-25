@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from pydantic_core import to_json
 
 from ..config import SOURCES
+from ..engine.pricing import display_state
 from ..models import TripQuery, TripReportPayload, parse_fen
 
 # A link is only a starting point for manual verification. Never forward a
@@ -344,7 +345,7 @@ def _public_data(payload: TripReportPayload) -> dict:
     requested = payload.requested_sources
     allowed = {f"{name}.{part}" for name, parts in SOURCES.items() for part in parts} | {"amap"}
     data["requested_sources"] = requested if set(requested or ()) <= allowed else None
-    data["rerun_command"] = _rerun(data, payload.query)
+    data["rerun_command"] = None if payload.has_local_offers else _rerun(data, payload.query)
     # Each sale is shared by many combinations. The HTML wire format stores
     # each sanitized charge once. The view resolves references before ranking.
     charge_ids = {}
@@ -355,6 +356,16 @@ def _public_data(payload: TripReportPayload) -> dict:
 
     data["combinations"] = []
     for c in payload.combinations:
+        state, balance, total = c.price_display_state, c.balance_fen, c.total_fen
+        if state == "unpriced" and "price_display_state" not in c.model_fields_set:
+            estimated = (
+                c.group == "estimated" or bool(c.estimated_fen) or any(x.estimated for x in c.charges)
+            )
+            if c.missing or total == 0 and (estimated or not c.charges):
+                total = None
+            state = display_state(total, estimated, c.reference_subtotal_fen)
+            budget = payload.query.budget_fen
+            balance = budget - total if budget is not None and total is not None else None
         references = []
         item = {
             "id": c.id,
@@ -364,9 +375,9 @@ def _public_data(payload: TripReportPayload) -> dict:
             "bundle_id": c.bundle_id,
             "known_fen": c.known_fen,
             "estimated_fen": c.estimated_fen,
-            "total_fen": c.total_fen,
-            "balance_fen": c.balance_fen,
-            "price_display_state": c.price_display_state,
+            "total_fen": total,
+            "balance_fen": balance,
+            "price_display_state": state,
             "reference_subtotal_fen": c.reference_subtotal_fen,
             "reference_covered_items": clean_lines(c.reference_covered_items),
             "reference_missing_items": clean_lines(c.reference_missing_items),

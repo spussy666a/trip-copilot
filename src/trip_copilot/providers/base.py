@@ -298,6 +298,5 @@ class Runner:
             status.reason = str(exc)
         except (httpx.HTTPError, RuntimeError):
             status.reason = "供应商查询失败"
-        if status.calls:
-            status.upstream_window = upstream_window
+        status.upstream_window = upstream_window if status.calls else None
         return None

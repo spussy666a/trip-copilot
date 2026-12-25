@@ -365,7 +365,8 @@ def test_replay_copy_button_uses_the_full_request_or_instructions(tmp_path, payl
     manual = replay(query, set(), full, [payload.transfers[1]])
     query.modes = ["flight"]
     restricted = replay(query, {"fliggy"}, {"fliggy"})
-    reports = [direct, restricted, before, partial, mixed, missing_rail, manual]
+    unknown = before.model_copy(update={"requested_sources": None})
+    reports = [direct, restricted, before, partial, mixed, missing_rail, manual, unknown]
     files = []
     for index, report in enumerate(reports):
         file = tmp_path / f"replay-{index}.html"
@@ -381,6 +382,7 @@ const {chromium} = require("playwright-core");
     try {
         const page = await browser.newPage({offline:true, serviceWorkers:"block",
             permissions:["clipboard-read","clipboard-write"]});
+        await page.route(/^https?:/,route=>route.abort());
         await page.clock.setFixedTime(new Date(Date.now()+3600000));
         for (const [i,file] of process.argv.slice(1).entries()) {
             await page.goto(pathToFileURL(file).href);
@@ -678,3 +680,62 @@ assert.equal(comparisonIndex(data).filter({}, {},.5,now).best,null);
         check=True,
         timeout=15,
     )
+
+
+@pytest.mark.parametrize("kind", ["online", "ticket", "room", "bundle"])
+@pytest.mark.parametrize("supplement", [False, True])
+def test_local_offers_require_import(payload, replay, tmp_path, kind, supplement):
+    sources = {"fliggy.flight", "fliggy.hotel"}
+    replay(payload.query, sources, sources)
+    query = Snapshot(query=payload.query)
+    extra = query.model_copy(deep=True)
+    if kind in ("ticket", "bundle"):
+        extra.transports = payload.transports
+        for ticket in extra.transports:
+            ticket.quote.source = "fliggy"
+    if kind == "room":
+        extra.stays = payload.stays
+    if kind == "bundle":
+        from trip_copilot.models import Bundle
+
+        quote = extra.transports[0].quote.model_copy(update={"id": "local"})
+        extra.bundles = [Bundle(quote=quote, out_id="out1", back_id="back1")]
+    primary, addition, out = (tmp_path / x for x in ("trip.json", "extra.json", "result.html"))
+    primary.write_text((query if supplement else extra).model_dump_json(), encoding="utf8")
+    addition.write_text(extra.model_dump_json(), encoding="utf8")
+    args = ["plan", "--input", str(primary), "--offline", "--cache-dir", str(tmp_path)]
+    if supplement:
+        args.extend(["--supplement", str(addition)])
+    for source in sorted(sources):
+        args.extend(["--provider", source])
+    result = CliRunner().invoke(app, [*args, "--output", str(out)])
+    assert result.exit_code == 0
+    public = extract(out.read_text("utf8"))
+    assert public["requested_sources"] == sorted(sources)
+    assert public["provider_status"]["fliggy.flight.out"]["status"] == "cached"
+    assert bool(public["rerun_command"]) == (kind == "online")
+
+
+@pytest.mark.parametrize("state", ["verified", "estimated", "unpriced", "zero"])
+def test_direct_redraw_of_old_v2_prices(payload, state):
+    raw = payload.model_dump()
+    c = raw["combinations"][0]
+    for key in list(c):
+        if key.startswith("reference_") or key == "price_display_state":
+            del c[key]
+    c["balance_fen"] = None
+    if state == "verified":
+        c.update(group="pending", estimated_fen=0, total_fen=340000)
+        c["charges"].pop()
+    elif state == "unpriced":
+        c.update(group="pending", total_fen=None, missing=["待核实"])
+    elif state == "zero":
+        c.update(group="complete", known_fen=0, estimated_fen=0, total_fen=0, charges=[])
+        state = "unpriced"
+    report = TripReportPayload.model_validate(raw)
+    (item,) = extract(render(report))["combinations"]
+    assert item["price_display_state"] == state
+    assert item["balance_fen"] == {"verified": 60000, "estimated": 48000, "unpriced": None}[state]
+    assert report.combinations[0].balance_fen is None
+    if state == "unpriced":
+        assert item["total_fen"] is None

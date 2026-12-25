@@ -232,7 +232,9 @@ class ProviderStatus(Record):
     observed_at: AwareDatetime | None = None
     retry_at: AwareDatetime | None = None
     missing_fields: list[str] = []
-    calls: int = Field(default=0, ge=0)
+    calls: int | None = Field(
+        default_factory=lambda data: None if data.get("status") == "timeout" else 0, ge=0
+    )
     attempts: int | None = Field(default=None, ge=0)
     upstream_window: HourWindow | None = None
     upstream_count: int | None = Field(default=None, ge=0)
@@ -325,6 +327,7 @@ class Combination(Record):
 
 class TripReportPayload(Snapshot):
     requested_sources: list[str] | None = None
+    has_local_offers: bool = False
     generated_at: AwareDatetime
     combinations: list[Combination] = []
     recommended_ids: list[str] = []
