@@ -31,8 +31,11 @@
     const estimate = c => c.price_display_state === "estimated";
     const partial = c => data.legacy || c.total_fen == null || c.missing.length > 0 ||
         ["reference_only", "unpriced"].includes(c.price_display_state);
-    const amount = c => partial(c) ? "价格待核实" : money(c.total_fen);
-    const priceLabel = c => data.legacy ? "去程小计（含住宿）" : partial(c) ? "全团总价"
+    function amount(c) {
+        if (data.legacy) return c.known_fen > 0 ? money(c.known_fen) : "价格待核实";
+        return partial(c) ? "价格待核实" : money(c.total_fen);
+    }
+    const priceLabel = c => data.legacy ? "旧版去程小计（含住宿）" : partial(c) ? "全团总价"
         : estimate(c) ? "预计总额" : "全团总价";
     const reference = c => c.price_display_state === "reference_only"
         ? "票面参考小计 " + money(c.reference_subtotal_fen) : "";
@@ -387,7 +390,8 @@
         const subtotals = join([reference(c), c.known_fen > 0 && "已知小计 " + money(c.known_fen),
             c.estimated_fen > 0 && "估算 " + money(c.estimated_fen)]);
         $("subtotal").textContent = subtotals;
-        $("budget-label").textContent = query.budget_fen == null ? "预算" : "预算 " + money(query.budget_fen);
+        $("budget-label").textContent = data.legacy ? "单程与住宿" :
+            query.budget_fen == null ? "预算" : "预算 " + money(query.budget_fen);
         $("balance").textContent = budget(c);
         $("balance").className = c.balance_fen < 0 ? "over" : "";
         $("delta").textContent = previous ? "较上次选择 " + difference(c, previous)

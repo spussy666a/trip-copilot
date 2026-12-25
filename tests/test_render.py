@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -14,6 +15,8 @@ import pytest
 from typer.testing import CliRunner
 
 from trip_copilot.cli import app
+from trip_copilot.engine.combine import build_report
+from trip_copilot.inputs import read_snapshot
 from trip_copilot.models import CN, Charge, Combination, ProviderStatus, Snapshot, TripReportPayload
 from trip_copilot.report import render
 
@@ -324,6 +327,98 @@ def test_rerun_needs_an_exact_source_selection(payload, keys):
     payload.provider_status = {key: ProviderStatus(status="ok") for key in keys}
     payload.provider_status["fliggy.rail.out"] = ProviderStatus(status="disabled")
     assert extract(render(payload))["rerun_command"] is None
+
+
+@pytest.mark.skipif(not NODE, reason="Budget filtering requires Node.js")
+@pytest.mark.parametrize("limit", [400000, 440000, 450000])
+@pytest.mark.parametrize("risk", ["stock", "confirmation", "conflict", "expired"])
+def test_verified_cost_filters_independently_of_risk(limit, risk):
+    now = datetime(2026, 12, 23, 10, tzinfo=CN)
+    snapshot = read_snapshot(FIXTURE, {"budget_fen": limit})
+    for item in snapshot.transfers:
+        item.estimated = False
+    quote = snapshot.transports[0].quote
+    quote.amount_fen = 109000
+    if risk == "stock":
+        quote.available = None
+    elif risk == "confirmation":
+        snapshot.stays[0].confirmed = False
+    elif risk == "conflict":
+        quote.available = 0
+    else:
+        quote.expires_at = now
+    report = build_report(snapshot, now)
+    (c,) = report.combinations
+    assert c.price_display_state == "verified" and c.known_fen == c.total_fen == 440000
+    assert c.balance_fen == limit - 440000
+    assert c.group == ("excluded" if risk == "conflict" else "pending")
+    assert c.excluded if risk == "conflict" else c.warnings
+    assert not c.frontier and not report.recommended_ids
+    html = render(report)
+    program = (
+        script(html).split("(() => {", 1)[0]
+        + r"""
+const assert = require("node:assert/strict");
+const {data,risk,limit,now} = JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const index = comparisonIndex(data);
+const get = budget => index.filter({budget}, {}, .5, Date.parse(now));
+const result = get("");
+const expected = risk==="expired" ? "expired" : risk==="conflict" ? "excluded" : "pending";
+assert.equal(result.groups[expected].length,1);
+assert.equal(result.best,null);
+assert.equal(result.counts.unknown,0);
+for(const category of ["within","over"]) {
+    const n = Number(risk!=="expired" && (category==="within") === (limit>=440000));
+    assert.equal(result.counts[category],n);
+    const filtered = get(category);
+    assert.equal(filtered.visible.size,n);
+    assert.equal(filtered.best,null);
+    assert.equal(filtered.groups[expected].length,n);
+}
+"""
+    )
+    case = dict(data=extract(html), risk=risk, limit=limit, now=now.isoformat())
+    subprocess.run([NODE, "-e", program], input=json.dumps(case), text=True, check=True, timeout=15)
+
+
+@pytest.mark.skipif(not NODE or not os.getenv("CHROME_PATH"), reason="Requires offline Chrome")
+def test_legacy_card_and_summary_show_positive_subtotal_only(tmp_path):
+    report = build_report(
+        read_snapshot(Path("docs/demo/workbench-preview.html"), {}),
+        datetime(2026, 12, 23, 10, tzinfo=CN),
+    )
+    assert not report.recommended_ids
+    positive, zero = tmp_path / "legacy.html", tmp_path / "unknown.html"
+    positive.write_text(render(report), encoding="utf8")
+    for c in report.combinations:
+        c.known_fen = c.estimated_fen = 0
+    zero.write_text(render(report), encoding="utf8")
+    program = r"""
+const assert = require("node:assert/strict");
+const {pathToFileURL} = require("node:url");
+const {chromium} = require("playwright-core");
+(async()=>{
+    const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,
+        args:["--disable-background-networking","--disable-sync"]});
+    try {
+        const page = await browser.newPage({offline:true, serviceWorkers:"block"});
+        for (const [index,file] of process.argv.slice(1).entries()) {
+            await page.goto(pathToFileURL(file).href);
+            const price = index ? "价格待核实" : "¥2,180";
+            assert.equal(await page.locator("#total").innerText(),price);
+            assert.match(await page.locator("#evidence").innerText(),/去程小计.*含住宿/);
+            const card = await page.locator(".candidate .price").first().innerText();
+            assert.match(card,/去程小计.*含住宿/);
+            assert.ok(card.includes(price));
+            assert.doesNotMatch(card,/往返总价|全团总价|¥0/);
+            assert.doesNotMatch(await page.locator("#balance").innerText(),/¥/);
+            assert.equal(await page.locator("#scatter").getAttribute("data-count"),"0");
+            assert.equal(await page.locator("#budgets").isVisible(),false);
+        }
+    } finally { await browser.close(); }
+})().catch(e=>{console.error(e.message);process.exitCode=1});
+"""
+    subprocess.run([NODE, "-e", program, str(positive), str(zero)], check=True, timeout=60)
 
 
 @pytest.mark.skipif(not NODE, reason="Budget filtering requires Node.js")

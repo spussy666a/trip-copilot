@@ -76,7 +76,17 @@ async function inspect() {
         await snap("A-01");
         for (const w of [0,1]) await weight(w);
         assert.match(await text("#current"), /小计/);
+        assert.equal(await text("#total"), "¥2,180");
+        assert.match(await text("#evidence"), /旧版去程小计.*含住宿/);
+        const legacyPrice = await page.locator(".candidate .price").first().innerText();
+        assert.match(legacyPrice, /旧版去程小计.*含住宿.*¥2,180/);
+        assert.doesNotMatch(legacyPrice, /往返总价|全团总价|¥0/);
+        assert.doesNotMatch(await text("#balance"), /¥/);
+        assert.equal(await page.locator("#budgets").isVisible(), false);
+        assert.equal(await page.locator("#scatter").getAttribute("data-count"), "0");
         await snap("B-01");
+        await page.locator(".candidate").first().scrollIntoViewIfNeeded();
+        await snap("B-01-cards");
         for (const [name,code,group,pattern] of [
             ["base","B-02","estimated",/3,520/],["missing","B-03","pending",/2,200/],
             ["over","B-04","estimated",/4,120/],["package","B-05","estimated",/3,220/],

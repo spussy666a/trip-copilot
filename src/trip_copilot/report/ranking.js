@@ -60,7 +60,7 @@ function comparisonIndex(data) {
         const limit = data.query.budget_fen;
         if (group === "expired" || data.legacy || limit == null) return null;
         if (c.known_fen > limit) return "over";
-        if (group === "complete" && c.price_display_state === "verified" && c.balance_fen != null)
+        if (c.price_display_state === "verified" && c.balance_fen != null)
             return c.balance_fen < 0 ? "over" : "within";
         if (c.price_display_state === "reference_only" && c.reference_subtotal_fen != null)
             return c.reference_subtotal_fen < limit ? "reference" : "referenceHigh";
