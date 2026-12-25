@@ -380,11 +380,16 @@ class _Builder:
 
     def _witness(self, outgoing=(), returning=(), rooms=(), bundles=()) -> Combination | str:
         groups = outgoing, returning, rooms, bundles
-        first = tuple(choices[0] if choices else None for choices in groups)
-        if all(not s.risk.excluded and not expired(s.risk.expires_at, self.now) for s in first if s):
-            match = self._trial(*first)
-            if isinstance(match, Combination) and not expired(match.expires_at, self.now):
-                return match
+        if not self.snapshot.demo and (outgoing or returning):
+            first = tuple(choices[0] if choices else None for choices in groups)
+            if all(
+                not s.risk.excluded and not expired(s.risk.expires_at, self.now)
+                for s in first
+                if s
+            ):
+                match = self._trial(*first)
+                if isinstance(match, Combination) and not expired(match.expires_at, self.now):
+                    return match
 
         pools = []
         for choices in groups:
