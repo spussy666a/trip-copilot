@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 from ..config import FLIGGY_VERIFIED_NODE_MAJOR
@@ -119,6 +120,20 @@ async def _read_stderr(stream: asyncio.StreamReader) -> bytes:
     return bytes(prefix)
 
 
+async def _reap(proc, tasks):
+    if proc.returncode is None:
+        with suppress(OSError):
+            proc.kill()
+    for task in tasks:
+        task.cancel()
+    if isinstance(proc, asyncio.subprocess.Process):
+        # A paused pipe can keep wait() blocked even after the child exits.
+        with suppress(OSError):
+            proc._transport.close()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await proc.wait()
+
+
 class CLI:
     def __init__(self, node, entry):
         self.command = (node, str(entry))
@@ -150,18 +165,22 @@ class CLI:
             stderr=asyncio.subprocess.PIPE,
             env=_environment(),
         )
-        if status is not None:
-            status.calls += 1
-        drained = asyncio.gather(proc.stdout.read(), _read_stderr(proc.stderr), proc.wait())
+        tasks = []
         try:
-            data, stderr, code = await asyncio.shield(drained)
-        except asyncio.CancelledError:
-            if proc.returncode is None:
-                try:
-                    proc.kill()
-                except ProcessLookupError:
-                    pass
-            await drained
+            if status is not None:
+                status.calls += 1
+            tasks.append(asyncio.create_task(proc.stdout.read()))
+            tasks.append(asyncio.create_task(_read_stderr(proc.stderr)))
+            tasks.append(asyncio.create_task(proc.wait()))
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                task.result()
+            data, stderr, code = (task.result() for task in tasks)
+        except BaseException:
+            cleanup = asyncio.gather(_reap(proc, tasks), return_exceptions=True)
+            while not cleanup.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(cleanup)
             raise
         if code:
             raise _exit_error(self.runtime, code, stderr)

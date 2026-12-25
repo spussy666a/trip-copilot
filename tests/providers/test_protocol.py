@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+from contextlib import suppress
 from unittest.mock import Mock
 
 import httpx
@@ -366,3 +367,83 @@ if (process.argv[2] === "search-train") setInterval(()=>{},1000);
         await asyncio.wait_for(cli.call("search-train", {}), timeout=0.8)
     assert len(processes) == 2 and processes[-1].returncode is not None
     assert processes[-1].stdout.at_eof() and processes[-1].stderr.at_eof()
+
+
+@pytest.mark.parametrize("real", [False, True], ids=["memory", "node"])
+@pytest.mark.parametrize("fault", ["stdout", "stderr", "timeout"])
+async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real, fault):
+    node = shutil.which("node")
+    if real and not node:
+        pytest.skip("Needs local Node for process cleanup")
+    entry = tmp_path / "pipes.cjs"
+    entry.write_text(
+        'process.stdout.write(\'{"status":0}\' + " ".repeat(1048576));'
+        'process.stderr.write("x".repeat(1048576));setInterval(()=>{},1000);',
+        encoding="utf8",
+    )
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    errors = []
+    before = asyncio.all_tasks()
+    processes = []
+    create = asyncio.create_subprocess_exec
+    primary = OSError("pipe failed")
+    deadline = asyncio.timeout(6)
+    exited = asyncio.Event()
+
+    class Child(Process):
+        def kill(self):
+            self.returncode = -1
+            exited.set()
+            if fault == "timeout":
+                raise ProcessLookupError
+
+        async def wait(self):
+            await exited.wait()
+            return self.returncode
+
+    async def launch(*args, **kwargs):
+        proc = await create(*args, **kwargs) if real else Child(stderr=b"abc", code=None)
+        processes.append(proc)
+        stream = proc.stderr if fault == "stderr" else proc.stdout
+        read = stream.read
+
+        async def fail(*args):
+            await read(1)
+            if fault == "timeout":
+                deadline.reschedule(loop.time())
+                with suppress(asyncio.CancelledError):
+                    await asyncio.sleep(0.1)
+                raise OSError("secondary cleanup failure")
+            raise primary
+
+        stream.read = fail
+        return proc
+
+    loads = Mock(wraps=json.loads)
+    monkeypatch.setattr(fliggy, "json", Mock(loads=loads))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
+    loop.set_exception_handler(lambda _, context: errors.append(context["message"]))
+    try:
+        with pytest.raises(TimeoutError if fault == "timeout" else OSError) as caught:
+            async with deadline:
+                await CLI(node or "node", entry).call("search-flight", {})
+        if fault != "timeout":
+            assert caught.value is primary
+        else:
+            assert isinstance(caught.value, TimeoutError)
+        loads.assert_not_called()
+        assert processes[0].returncode is not None
+        await asyncio.sleep(0)
+        assert not asyncio.all_tasks() - before
+        assert errors == []
+    finally:
+        loop.set_exception_handler(previous)
+        for proc in processes:
+            if proc.returncode is None:
+                if real:
+                    proc._transport.close()
+                else:
+                    exited.set()
+                await proc.wait()
