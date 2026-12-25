@@ -640,6 +640,184 @@ def test_expired_transfer_start_reuses_history_until_a_live_route_is_found(monke
     assert all(key.startswith("out1.20|") for key in report.recommended_ids)
 
 
+def coverage_offers(known=False, live=False):
+    sample = many_offers(21, 2)
+    sample.demo = not live
+    sample.query.hard_budget = True
+    sample.query.budget_fen = 352000
+    out, back = sample.transports[:20], sample.transports[21:]
+    sample.transports = out + back
+    for transfer in sample.transfers:
+        transfer.estimated = False
+    start = sample.transfers.pop(2)
+    for i, room in enumerate(sample.stays):
+        room.quote.id = ("h00", "h10")[i]
+        room.quote.amount_fen = 40000 - 1000 * i
+        room.quote.observed_at = NOW
+    for index, item in enumerate(sample.transports):
+        i = index if item.direction == "out" else index - 20
+        item.quote.id = f"{item.direction}{i:02}"
+        item.quote.observed_at = NOW
+        item.code = f"TC{100 + index}"
+        item.mode, item.seat = "flight", "经济舱"
+        item.arrive_at += timedelta(minutes=i)
+        if item.direction == "out":
+            item.quote.amount_fen = 65000 + 100 * i
+            if not known and i < 19:
+                item.quote.basis = "estimate"
+        else:
+            item.quote.amount_fen = 61000 if i == 20 else 60000 - 100 * i
+            route = {"transport_id": item.quote.id, "stay_id": "h10" if i == 20 else "h00"}
+            sample.transfers.append(start.model_copy(update=route))
+    return sample
+
+
+def assert_return_coverage(report, known=False):
+    eligible = [c for c in report.combinations if c.group in ("complete", "estimated")]
+    assert {c.out_id for c in eligible} == {f"out{i:02}" for i in range(20)}
+    assert {c.stay_id for c in eligible} == {"h00", "h10"}
+    assert len({c.back_id for c in report.combinations}) == 20
+    cheapest = min(eligible, key=lambda c: c.total_fen)
+    assert (cheapest.id, cheapest.total_fen) == ("out00|back19|h00|", 348200)
+    if known:
+        assert report.recommended_ids == [cheapest.id]
+    else:
+        (verified,) = [c for c in eligible if c.group == "complete"]
+        assert report.recommended_ids == ["out19|back19|h00|"]
+        assert report.selected_id == verified.id
+        assert (verified.total_fen, verified.balance_fen) == (352000, 0)
+
+
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("live", [False, True])
+def test_return_coverage_is_independent_of_both_directions(known, live):
+    sample = coverage_offers(known, live)
+    out, back = sample.transports[:20], sample.transports[20:]
+    signatures = set()
+    for departures in (out, out[::-1]):
+        for returns in (back, back[::-1], back[7:] + back[:7]):
+            sample.transports = departures + returns
+            report = build_report(sample, NOW)
+            assert_return_coverage(report, known)
+            signatures.add(tuple(c.id for c in report.combinations))
+    assert len(signatures) == 1
+
+
+def test_return_coverage_reference_and_redundant_partners():
+    sample = coverage_offers()
+    out, back = sample.transports[:20], sample.transports[20:]
+    transfers = sample.transfers
+
+    def without(removed):
+        sample.transports = out + [b for b in back if b not in removed]
+        keys = {b.quote.id for b in removed}
+        sample.transfers = [t for t in transfers if t.transport_id not in keys]
+        return build_report(sample, NOW)
+
+    full = without(back[-1:]).combinations + without(back[:-1]).combinations
+    assert len({c.id for c in full}) == len(full) == 840
+    groups = ("complete", "estimated", "pending", "excluded")
+    assert [sum(c.group == g for c in full) for g in groups] == [1, 210, 419, 210]
+    for unused in back[:19]:
+        assert_return_coverage(without([unused]))
+
+
+@pytest.mark.parametrize("shareable", [True, False])
+def test_return_coverage_across_stays_and_grades(shareable):
+    sample = coverage_offers(known=True)
+    hotel = datetime(2027, 1, 9, 20, tzinfo=CN)
+    for room in sample.stays:
+        room.hold_until = hotel + timedelta(hours=1)
+    for i, item in enumerate(sample.transports[:20]):
+        item.arrive_at = hotel - timedelta(minutes=i + sample.query.flight_exit_min + 40)
+    for i, transfer in enumerate(sample.transfers[3:-1]):
+        start = hotel + timedelta(minutes=1 - i)
+        before = sample.transports[20 + i].depart_at - start
+        transfer.minutes = int(before.total_seconds() // 60) - sample.query.flight_buffer_min
+    if not shareable:
+        sample.stays[1].quote.basis = "estimate"
+    for _ in range(2):
+        report = build_report(sample, NOW)
+        verified = {c.id for c in report.combinations if c.group == "complete"}
+        first = "out00|back20|h10|" if shareable else "out00|back00|h00|"
+        assert verified == {first} | {f"out{i:02}|back{i:02}|h00|" for i in range(1, 20)}
+        assert any("缺少同等级对端" in issue for issue in report.issues) == (not shareable)
+        sample.stays.reverse()
+
+
+def station_offers(count=21, live=False, status="current"):
+    sample = many_offers(21, 2)
+    sample.demo = not live
+    sample.query.hard_budget = True
+    sample.query.budget_fen = 390000
+    same, other = sample.transports[31], sample.transports[21]
+    sample.transports = sample.transports[:count] + [same, other]
+    for index, item in enumerate(sample.transports):
+        item.mode, item.seat = "flight", "经济舱"
+        item.code = f"TC{100 + index}"
+        item.quote.observed_at = NOW
+    for room in sample.stays:
+        room.quote.observed_at = NOW
+    for transfer in sample.transfers:
+        transfer.estimated = False
+    sample.transports[10].depart_at += timedelta(minutes=30)
+    other.destination = "上海浦东"
+    end, home = sample.transfers[1], sample.transfers[3]
+    end.amount_fen = 20000
+    access = end.model_copy(update={"transport_id": "out1.10", "amount_fen": 3000})
+    ride = home.model_copy(update={"transport_id": same.quote.id, "amount_fen": 30000})
+    unknown = ride.model_copy(update={"stay_id": "stay1.0", "minutes": None})
+    sample.transfers.extend([access, ride, unknown])
+    if status == "expired":
+        same.quote.expires_at = NOW
+    elif status == "sold":
+        same.quote.available = 0
+    elif status == "lower":
+        same.quote.basis = "estimate"
+    elif status == "leads":
+        sample.query.budget_fen = 240000
+        ride.amount_fen = unknown.amount_fen = 140000
+        for item in sample.transports[:-1]:
+            item.quote.basis = "lead"
+    return sample
+
+
+@pytest.mark.parametrize("count", [20, 21])
+@pytest.mark.parametrize("live", [False, True])
+def test_station_evidence_across_rooms(count, live):
+    sample = station_offers(count, live)
+    signatures = set()
+    for _ in range(2):
+        report = build_report(sample, NOW)
+        verified = [c for c in report.combinations if c.group == "complete"]
+        (same,) = [c for c in verified if c.back_id == "back1.10"]
+        assert same.id == "out1.10|back1.10|stay1.1|"
+        assert (same.total_fen, same.balance_fen) == (383200, 6800)
+        cheapest = min(verified, key=lambda c: c.total_fen)
+        assert (cheapest.id, cheapest.total_fen) == ("out1.10|back1.0|stay1.0|", 354000)
+        assert min(c.out_minutes + c.back_minutes for c in verified) == 760
+        assert cheapest.id in report.recommended_ids and same.id in report.recommended_ids
+        signatures.add(tuple(c.id for c in report.combinations))
+        sample.stays.reverse()
+    assert len(signatures) == 1
+
+
+@pytest.mark.parametrize("status", ["expired", "sold", "lower", "leads"])
+def test_station_evidence_respects_current_grade(status):
+    sample = station_offers(live=True, status=status)
+    for _ in range(2):
+        report = build_report(sample, NOW)
+        same = [c for c in report.combinations if c.back_id == "back1.10"]
+        if status == "leads":
+            assert not report.recommended_ids
+            assert any(c.out_id == "out1.10" and c.group == "pending" for c in same)
+        else:
+            assert report.recommended_ids
+            assert all(c.id not in report.recommended_ids for c in same)
+            assert all(c.out_id != "out1.10" for c in report.combinations)
+        sample.stays.reverse()
+
+
 def test_live_trials_create_routes_only_for_examined_pairs():
     sample = many_offers(60, 60)
     sample.demo = False

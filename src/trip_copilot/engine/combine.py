@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from enum import IntEnum
 from itertools import product, zip_longest
 
 from ..models import (
@@ -66,12 +67,22 @@ class Route:
     bill: Bill
 
 
-def _tier(match: Combination | str, now: datetime) -> int:
+class _Tier(IntEnum):
+    COMPLETE = 0
+    ESTIMATED = 1
+    PENDING = 2
+    PARTIAL_OR_EXPIRED = 3
+    EXCLUDED = 4
+
+
+def _tier(match: Combination | str, now: datetime) -> _Tier:
     if isinstance(match, str) or match.excluded:
-        return 3
+        return _Tier.EXCLUDED
     if expired(match.expires_at, now) or not (match.out_id and match.back_id):
-        return 2
-    return 0 if match.group in ("complete", "estimated") else 1
+        return _Tier.PARTIAL_OR_EXPIRED
+    if match.group == "complete":
+        return _Tier.COMPLETE
+    return _Tier.ESTIMATED if match.group == "estimated" else _Tier.PENDING
 
 
 def _limit(
@@ -82,7 +93,7 @@ def _limit(
     witness: Callable[[Sale], Combination | str],
     paired: set[str],
     now: datetime,
-    protect: Callable[[list[Sale]], set[str]] | None = None,
+    protect: Callable[[dict[str, Sale], int], list[str]] | None = None,
     preserve: list[Combination] | None = None,
 ) -> list[Sale]:
     if len(sales) <= limit:
@@ -90,7 +101,7 @@ def _limit(
             for sale in sales:
                 if not sale.risk.excluded:
                     match = witness(sale)
-                    if _tier(match, now) == 0:
+                    if _tier(match, now) <= _Tier.ESTIMATED:
                         preserve.append(match)
         return sales
     strata = defaultdict(list)
@@ -105,7 +116,7 @@ def _limit(
         history_only = expired(match.expires_at, now)
         quality = 2 if sale.price is None else int(sale.risk.pending or bool(sale.bill.missing))
         tier = _tier(match, now)
-        if tier == 0 and preserve is not None:
+        if tier <= _Tier.ESTIMATED and preserve is not None:
             matches[sale.item.quote.id] = match
         priority = (tier, history_only, stale, quality)
         strata[priority, getattr(sale.item, "mode", "")].append(sale)
@@ -133,13 +144,10 @@ def _limit(
                 if sale is not None:
                     selected[sale.item.quote.id] = sale
     ids = list(selected)
-    if protect and len(ids) > limit:
-        required = protect([selected[key] for key in ids[:limit]])
-        if required:
-            ids.sort(key=lambda key: key not in required)
-    retained = [selected[key] for key in ids[:limit]]
+    retained_ids = protect(selected, limit) if protect and len(ids) > limit else ids[:limit]
+    retained = [selected[key] for key in retained_ids]
     if preserve is not None:
-        preserve.extend(matches[key] for key in ids[:limit] if key in matches)
+        preserve.extend(matches[key] for key in retained_ids if key in matches)
     removed = rejected.total()
     detail = "、".join(f"{cause} {n} 条" for cause, n in rejected.most_common(3))
     issues.append(
@@ -167,6 +175,11 @@ class _Builder:
             (t.slot, t.transport_id, t.stay_id): (t, price_transfer(query, t))
             for t in snapshot.transfers
         }
+        priced = [
+            t for t in snapshot.transfers if t.amount_fen is not None and t.minutes is not None
+        ]
+        self.missing_slots = SLOTS.keys() - {t.slot for t in priced}
+        self.unverified_slots = SLOTS.keys() - {t.slot for t in priced if not t.estimated}
         self.issues = [
             f"{name} · {status.reason or status.status}"
             for name, status in sorted(snapshot.provider_status.items())
@@ -406,6 +419,30 @@ class _Builder:
         )
 
     def _witness(self, outgoing=(), returning=(), rooms=(), bundles=()) -> Combination | str:
+        match = self._feasible(outgoing, returning, rooms, bundles)
+        if not isinstance(match, Combination) or match.group != "estimated":
+            return match
+        if self.unverified_slots:
+            if not any(self.unverified_slots.issubset(s.item.includes_transfers) for s in bundles):
+                return match
+
+        def verified(sale):
+            return not (
+                sale.risk.excluded
+                or sale.risk.pending
+                or sale.bill.missing
+                or sale.bill.has_estimates
+            )
+
+        pools = []
+        for group in (outgoing, returning, rooms, bundles):
+            choices = [s for s in group if verified(s)] if group else [None]
+            if not choices:
+                return match
+            pools.append(choices)
+        return self._upgrade(match, product(*pools), *pools)
+
+    def _feasible(self, outgoing, returning, rooms, bundles) -> Combination | str:
         groups = outgoing, returning, rooms, bundles
         first = None
         if not self.snapshot.demo:
@@ -419,7 +456,7 @@ class _Builder:
             ):
                 initial = self._trial(*first)
                 if isinstance(initial, Combination) and not expired(initial.expires_at, self.now):
-                    if _tier(initial, self.now) == 0 or any(
+                    if _tier(initial, self.now) <= _Tier.ESTIMATED or any(
                         s and (s.risk.pending or s.bill.missing) for s in first
                     ):
                         return initial
@@ -491,18 +528,23 @@ class _Builder:
                     return match
                 elif expired(match.expires_at, self.now):
                     fallback = match
-                elif level or not complete or _tier(match, self.now) == 0:
+                elif level or not complete or _tier(match, self.now) <= _Tier.ESTIMATED:
                     return match
                 else:
                     return self._upgrade(match, trials, *groups)
         return fallback or reason
 
-    def _upgrade(self, pending, trials, outgoing, returning, rooms, bundles):
-        """Once pending is available, skip entire rows with unusable connections."""
+    def _upgrade(self, fallback, trials, outgoing, returning, rooms, bundles):
+        """Skip routes that cannot improve the current evidence."""
+        verified_only = fallback.group == "estimated"
+
         def usable(ticket, stay, included=()):
             route = self._route(ticket, stay, included)
             risk = route.journey.risk
-            return not (risk.excluded or risk.pending or route.bill.missing)
+            return not (
+                risk.excluded or risk.pending or route.bill.missing
+                or (verified_only and route.bill.has_estimates)
+            )
 
         if bundles[0]:
             for _, _, room, sale in trials:
@@ -511,7 +553,7 @@ class _Builder:
                 included = tuple(ticket.includes_transfers)
                 if usable(ticket.out_id, stay, included) and usable(ticket.back_id, stay, included):
                     match = self._trial(None, None, room, sale)
-                    if match and _tier(match, self.now) == 0:
+                    if match and _tier(match, self.now) < _tier(fallback, self.now):
                         return match
         else:
             for room in rooms:
@@ -522,9 +564,9 @@ class _Builder:
                 backs = [s for s in returning if usable(s.item.quote.id, stay)]
                 for out, back in product(outs, backs):
                     match = self._trial(out, back, room, None)
-                    if match and _tier(match, self.now) == 0:
+                    if match and _tier(match, self.now) < _tier(fallback, self.now):
                         return match
-        return pending
+        return fallback
 
     def _separate(self, outgoing, returning, rooms) -> Iterator[Combination]:
         for out, back, room in product(outgoing or [None], returning or [None], rooms or [None]):
@@ -551,21 +593,67 @@ class _Builder:
 
         def witness(sale):
             t = sale.item
-            opposite = sorted(
-                peers, key=lambda p: (bool(station_changes(t, p.item)), p.item.quote.id)
-            )
-            sides = ([sale], opposite) if direction == "out" else (opposite, [sale])
-            match = self._witness(*sides, rooms)
-            if isinstance(match, Combination) and not expired(match.expires_at, self.now):
-                peer_id = match.back_id if direction == "out" else match.out_id
-                if peer_id and not station_changes(t, self.transports[peer_id]):
-                    paired.add(t.quote.id)
+            same, other = [], []
+            for peer in sorted(peers, key=lambda s: s.item.quote.id):
+                (other if station_changes(t, peer.item) else same).append(peer)
+
+            def best(opposite):
+                sides = ([sale], opposite) if direction == "out" else (opposite, [sale])
+                return self._witness(*sides, rooms)
+
+            if not same:
+                return best(other)
+            match = best(same)
+            tier = _tier(match, self.now)
+            ceiling = _Tier.COMPLETE
+            if sale.risk.pending or sale.bill.missing or self.missing_slots:
+                ceiling = _Tier.PENDING
+            elif sale.bill.has_estimates or self.unverified_slots:
+                ceiling = _Tier.ESTIMATED
+            if other and tier > ceiling:
+                alternative = best(other)
+                if _tier(alternative, self.now) < tier:
+                    return alternative
+            if tier <= _Tier.PENDING:
+                paired.add(t.quote.id)
             return match
 
         return _limit(
             group, 20, DIRECTION[direction], self.issues, witness, paired, self.now,
             protect=protect, preserve=preserve,
         )
+
+    def _cover_shortfall(self, matches, field, order, limit, substitute):
+        """Check partners outside the initial union if no single deletion suffices."""
+        supports = defaultdict(dict)
+        unique = Counter()
+        for i, c in enumerate(matches):
+            key = getattr(c, field)
+            supports[key][i] = c
+            for peer in order:
+                if peer != key and (alt := substitute(i, peer, expand=True)):
+                    supports[peer][i] = alt
+            if sum(i in options for options in supports.values()) == 1:
+                unique[key] += 1
+
+        remaining = set(range(len(matches)))
+        kept = set()
+        while remaining and len(kept) < limit:
+            def value(key):
+                gained = remaining.intersection(supports[key])
+                verified = sum(matches[i].group == "complete" for i in gained)
+                return unique[key], verified, len(gained)
+
+            key = max((k for k in order if k not in kept), key=value)
+            kept.add(key)
+            for i in remaining.intersection(supports[key]):
+                matches[i] = supports[key][i]
+                remaining.remove(i)
+        for key in order:
+            if len(kept) == limit:
+                break
+            kept.add(key)
+        return kept
 
     def generate(self) -> list[Combination]:
         independent = [self._sale(t) for t in self.snapshot.transports if t.separate]
@@ -581,12 +669,12 @@ class _Builder:
                 return self._witness(outgoing, returning, [room])
             if not (outgoing and returning):
                 bundled = self._witness(rooms=[room], bundles=tickets)
-                if _tier(bundled, self.now) < 2 or not (outgoing or returning):
+                if _tier(bundled, self.now) <= _Tier.PENDING or not (outgoing or returning):
                     return bundled
                 separate = self._witness(outgoing, returning, [room])
             else:
                 separate = self._witness(outgoing, returning, [room])
-                if _tier(separate, self.now) == 0:
+                if _tier(separate, self.now) == _Tier.COMPLETE:
                     return separate
                 bundled = self._witness(rooms=[room], bundles=tickets)
             return min(
@@ -600,36 +688,82 @@ class _Builder:
         def bundle_trials(sale):
             return self._witness(rooms=[] if sale.item.stay_id else rooms, bundles=[sale])
 
-        def protect(matches, field):
+        def protect(matches, field, departures=()):
+            room_count = len(matches)
+            if departures:
+                matches = matches + departures
             if not matches:
                 return None
 
-            def partners(shortlist):
-                kept = {s.item.quote.id for s in shortlist}
-                if all(getattr(c, field) in kept for c in matches):
-                    return set()
-                # Try equivalent partners before reserving a slot for a displaced witness.
+            def partners(ranked, limit):
+                order = list(ranked)
+                active = set(order[:limit])
+                active.update(getattr(c, field) for c in matches)
+                if len(active) <= limit:
+                    return order[:limit]
                 sales = {s.item.quote.id: s for s in outgoing + returning + rooms}
-                needed = {}
-                for i, c in enumerate(matches):
-                    key = getattr(c, field)
-                    if key not in kept:
-                        for sale in shortlist:
-                            if sale.risk.pending or sale.bill.missing:
-                                continue
-                            room = sales[c.stay_id]
-                            if field == "bundle_id":
-                                alt = self._trial(None, None, room, sale)
-                            elif field == "out_id":
-                                alt = self._trial(sale, sales[c.back_id], room, None)
-                            else:
-                                alt = self._trial(sales[c.out_id], sale, room, None)
-                            if alt and _tier(alt, self.now) == 0:
-                                matches[i] = alt
-                                key = getattr(alt, field)
-                                break
-                    needed[key] = None
-                return set(list(needed)[: len(shortlist)])
+
+                def substitute(i, key, expand=False):
+                    sale = ranked[key]
+                    if sale.risk.pending or sale.bill.missing:
+                        return None
+                    c = matches[i]
+                    room = sales[c.stay_id]
+                    requirement = "stay_id" if i < room_count else "out_id"
+                    for alt in matches:
+                        if (
+                            getattr(alt, field) == key
+                            and getattr(alt, requirement) == getattr(c, requirement)
+                            and _tier(alt, self.now) <= _tier(c, self.now)
+                        ):
+                            return alt
+                    if field == "bundle_id":
+                        alt = self._trial(None, None, room, sale)
+                    elif field == "out_id":
+                        alt = self._trial(sale, sales[c.back_id], room, None)
+                    else:
+                        alt = self._trial(sales[c.out_id], sale, room, None)
+                    if alt and _tier(alt, self.now) <= _tier(c, self.now):
+                        return alt
+                    if not expand or field == "bundle_id":
+                        return None
+                    if field == "out_id":
+                        alt = self._witness([sale], returning, [room])
+                    elif requirement == "out_id":
+                        alt = self._witness([sales[c.out_id]], [sale], rooms)
+                    else:
+                        alt = self._witness(outgoing, [sale], [room])
+                    return alt if _tier(alt, self.now) <= _tier(c, self.now) else None
+
+                # A partner inside the original cutoff may be redundant too.
+                for key in reversed(order):
+                    if len(active) <= limit:
+                        break
+                    if key not in active:
+                        continue
+                    replacements = {}
+                    for i, c in enumerate(matches):
+                        if getattr(c, field) != key:
+                            continue
+                        for peer in order:
+                            if peer != key and peer in active:
+                                alt = substitute(i, peer)
+                                if alt:
+                                    replacements[i] = alt
+                                    break
+                        else:
+                            break
+                    else:
+                        active.remove(key)
+                        for i, alt in replacements.items():
+                            matches[i] = alt
+                if len(active) > limit:
+                    active = self._cover_shortfall(matches, field, order, limit, substitute)
+                kept = [key for key in order if key in active]
+                missing = sum(getattr(c, field) not in active for c in matches)
+                if missing:
+                    self.issues.append(f"截断后仍有 {missing} 组搭配缺少同等级对端")
+                return kept
 
             return partners
 
@@ -642,10 +776,8 @@ class _Builder:
         outgoing = self._limit_direction(
             outgoing, returning, rooms, "out", protect(paired, "out_id"), out_matches
         )
-        covered = {c.out_id for c in paired}
-        paired.extend(c for c in out_matches or () if c.out_id not in covered)
         returning = self._limit_direction(
-            returning, outgoing, rooms, "back", protect(paired, "back_id")
+            returning, outgoing, rooms, "back", protect(paired, "back_id", out_matches)
         )
         bundled = [c for c in room_matches or () if c.bundle_id]
         tickets = _limit(
