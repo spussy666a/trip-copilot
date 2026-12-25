@@ -36,8 +36,19 @@ def test_legacy():
         (["--offline", "--mock"], "--offline"),
         (["--out-window", "25:20-25:30"], "out_window"),
         (["--arrive-by", "2027-01-10T20:00"], "arrive_by"),
+        (["--hotel-by", "2027-01-08T17:59+08:00"], "hotel_by"),
+        (["--hotel-by", "2027-01-09T01:00"], "hotel_by"),
     ],
 )
 def test_invalid(args, field):
     result = CliRunner().invoke(app, ["plan", "--input", str(SAMPLE), *args])
     assert result.exit_code == 2 and field in result.output
+
+
+def test_hotel_deadline_cli(tmp_path):
+    output = tmp_path / "arrival.html"
+    result = CliRunner().invoke(
+        app, ["plan", "--mock", "--hotel-by", "2027-01-08T22:45+08:00", "--output", str(output)]
+    )
+    assert result.exit_code == 0
+    assert "超过最晚到店时间 01-08 22:45" in output.read_text(encoding="utf8")

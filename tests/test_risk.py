@@ -88,11 +88,28 @@ def test_monday_home_allowed_unless_deadline(sample):
     c = choice(sample)
     assert c.home_at == datetime(2027, 1, 11, 0, 15, tzinfo=CN)
     assert "跨日" in " ".join(c.warnings) and c.group == "estimated"
+    assert "周一到家" in " ".join(c.warnings)
     sample.query.arrive_by = c.home_at - timedelta(minutes=16)
     c = choice(sample)
     assert c.group == "excluded" and "最晚到家" in " ".join(c.excluded)
     sample.query.arrive_by = c.home_at
     assert choice(sample).group == "estimated"
+
+
+@pytest.mark.parametrize("mode,kind", [("flight", "机场"), ("rail", "车站")])
+def test_station_changes_and_unknown_late_transfers(sample, mode, kind):
+    out, back = sample.transports
+    out.mode = back.mode = mode
+    out.destination = "成都天府"
+    out.arrive_at = datetime(2027, 1, 9, 0, 20, tzinfo=CN)
+    back.destination = "上海浦东"
+    back.arrive_at = datetime(2027, 1, 10, 22, 55, tzinfo=CN)
+    sample.transfers.clear()
+    c = choice(sample)
+    warnings = " ".join(c.warnings)
+    assert "异" + kind in warnings
+    assert all(x in warnings for x in ("天府", "双流", "浦东", "虹桥", "凌晨", "可能周一到家"))
+    assert c.home_at is c.hotel_at is None
 
 
 def test_crossing_midnight_does_not_imply_room_already_checked_out(sample):

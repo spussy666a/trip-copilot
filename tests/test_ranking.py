@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from trip_copilot.engine.combine import build_report
 from trip_copilot.engine.ranking import rank_combinations, recommend
 from trip_copilot.inputs import read_snapshot
@@ -138,3 +140,63 @@ def test_stratification_and_four_thousand_join_limit():
     assert {modes[c.out_id] for c in report.combinations} == {"rail", "flight"}
     assert any("保留" in issue for issue in report.issues)
     assert report.recommended_ids and any(c.frontier for c in report.combinations)
+
+
+def test_mixed_leads_keep_early_round_trip_even_when_cheaper_choices_exist():
+    s = many_offers(35, 1)
+    for i, t in enumerate(s.transports):
+        t.quote.basis = "lead"
+        t.quote.available = None
+        t.mode = "flight"
+        if i % 35 < 32:
+            t.quote.amount_fen = None
+        if i % 35 != 34:
+            t.destination += "异站"
+    report = build_report(s, NOW)
+    assert any(
+        c.out_id == "out1.34" and c.back_id == "back1.34" and c.reference_subtotal_fen == 263600
+        for c in report.combinations
+    )
+    assert any("截断 15" in reason for reason in report.issues)
+
+
+def test_station_pair_survives_when_neither_cheapest_nor_earliest():
+    sample = many_offers(30, 1)
+    for i, item in enumerate(sample.transports):
+        item.mode = "flight"
+        item.quote.basis = "lead"
+        if i % 30 != 15:
+            item.destination += str(i)
+    report = build_report(sample, NOW)
+    assert any(c.out_id == "out1.15" and c.back_id == "back1.15" for c in report.combinations)
+
+
+@pytest.mark.parametrize("constraint", ["hotel_by", "arrive_by", "hold", "hard_budget", "transfer"])
+def test_hard_constraints_precede_limit(constraint):
+    s = many_offers(25, 1)
+    for t in s.transports:
+        t.mode = "flight"
+        t.arrive_at += timedelta(minutes=int(t.quote.id.split(".")[-1]))
+    direction = "back" if constraint == "arrive_by" else "out"
+    for t in s.transports:
+        if t.direction == direction and not t.quote.id.endswith(".24"):
+            if constraint == "hard_budget":
+                t.quote.amount_fen = 999999
+            elif constraint == "transfer":
+                s.transfers.append(
+                    s.transfers[1].model_copy(update={"transport_id": t.quote.id, "minutes": 200})
+                )
+            else:
+                t.arrive_at += timedelta(hours=2)
+    if constraint == "hard_budget":
+        s.query.hard_budget = True
+    elif constraint == "arrive_by":
+        s.query.arrive_by = datetime(2027, 1, 10, 23, tzinfo=CN)
+    elif constraint == "hold":
+        s.stays[0].hold_until = datetime(2027, 1, 8, 23, 30, tzinfo=CN)
+    else:
+        s.query.hotel_by = datetime(2027, 1, 8, 23, 30, tzinfo=CN)
+    report = build_report(s, NOW)
+    assert report.recommended_ids
+    assert {getattr(c, direction + "_id") for c in report.combinations} == {direction + "1.24"}
+    assert any("硬约束" in msg and "24" in msg for msg in report.issues)

@@ -1,9 +1,10 @@
 """Build the version-2 lookup table from one snapshot, without I/O or clock reads."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import product
+from itertools import product, zip_longest
 
 from ..models import (
     Bundle,
@@ -33,6 +34,7 @@ from .risk import (
     check_room,
     check_sale,
     journey,
+    station_changes,
 )
 
 
@@ -43,8 +45,14 @@ class Sale:
     risk: Risk
 
     @property
-    def price(self) -> int:
-        return sum(c.amount_fen for c in self.bill.charges)
+    def price(self) -> int | None:
+        if self.bill.charges:
+            return sum(c.amount_fen for c in self.bill.charges)
+        return (
+            self.bill.reference_fen
+            or (self.item.quote.amount_fen if self.item.quote.currency == "CNY" else None)
+            or None
+        )
 
 
 @dataclass(slots=True)
@@ -53,16 +61,32 @@ class Route:
     transfers: dict[str, Bill]
 
 
-def _limit(sales: list[Sale], limit: int, name: str, issues: list[str]) -> list[Sale]:
-    """Retain feasible sales first, alternating modes and price/time/risk extremes."""
+def _limit(
+    sales: list[Sale],
+    limit: int,
+    name: str,
+    issues: list[str],
+    trials: Callable[[Sale], Iterator[Combination]],
+    paired: set[str],
+) -> list[Sale]:
     if len(sales) <= limit:
         return sales
-    issues.append(f"本次已查{name} {len(sales)} 条，分层保留 {limit} 条")
     strata = defaultdict(list)
+    rejected = Counter()
     for sale in sales:
-        quality = 2 if sale.risk.excluded else int(sale.risk.pending or bool(sale.bill.missing))
-        mode = getattr(sale.item, "mode", "")
-        strata[quality, mode].append(sale)
+        rejection = next(iter(sale.risk.excluded), None)
+        if not rejection:
+            for c in trials(sale):
+                if not c.excluded:
+                    rejection = None
+                    break
+                rejection = c.excluded[0]
+        if rejection:
+            rejected[rejection] += 1
+            continue
+        quality = 2 if sale.price is None else int(sale.risk.pending or bool(sale.bill.missing))
+        strata[quality, getattr(sale.item, "mode", "")].append(sale)
+
     selected = {}
     for level in (0, 1, 2):
         orders = []
@@ -72,21 +96,32 @@ def _limit(sales: list[Sale], limit: int, name: str, issues: list[str]) -> list[
             group = strata[quality, mode]
             orders.append(sorted(group, key=lambda s: (s.price, s.item.quote.id)))
             if mode:
-                orders.append(
-                    sorted(
-                        group, key=lambda s: (s.item.arrive_at - s.item.depart_at, s.item.quote.id)
-                    )
-                )
-            orders.append(
-                sorted(group, key=lambda s: (len(s.risk.warnings), s.price, s.item.quote.id))
-            )
-        for i in range(max(map(len, orders), default=0)):
-            for order in orders:
-                if i < len(order):
-                    selected[order[i].item.quote.id] = order[i]
-                    if len(selected) == limit:
-                        return list(selected.values())
-    return list(selected.values())
+                early = sorted(group, key=lambda s: (s.item.arrive_at, s.item.quote.id))
+                orders.append(early)
+                orders.append([s for s in early if s.item.quote.id in paired])
+                stations = {}
+                for sale in early:
+                    stations.setdefault((sale.item.origin, sale.item.destination), sale)
+                orders.append(list(stations.values()))
+            else:
+                orders.append(sorted(group, key=lambda s: (len(s.risk.warnings), s.item.quote.id)))
+        for batch in zip_longest(*orders):
+            for sale in batch:
+                if sale is not None:
+                    selected[sale.item.quote.id] = sale
+    retained = list(selected.values())[:limit]
+    removed = rejected.total()
+    detail = "、".join(f"{cause} {n} 条" for cause, n in rejected.most_common(3))
+    issues.append(
+        f"{name}共 {len(sales)} 条，硬约束过滤 {removed} 条"
+        + (f"（{detail}）" if detail else "")
+        + f"，按方式、价格、到达时间和往返站点分层保留 {len(retained)} 条，"
+        f"超出上限截断 {len(selected) - len(retained)} 条"
+    )
+    if not selected:
+        issues.append(f"{name}无可行搭配，仅保留一条冲突供核对")
+        return [min(sales, key=lambda s: s.item.quote.id)]
+    return retained
 
 
 class _Builder:
@@ -197,6 +232,7 @@ class _Builder:
                 missing.extend(bill.missing)
         out, back = legs.get("out"), legs.get("back")
         if out and back:
+            risk.warnings.extend(station_changes(self.transports[out_id], self.transports[back_id]))
             arrived = out.end_at or self.transports[out_id].arrive_at
             leaves = back.start_at or self.transports[back_id].depart_at
             if arrived >= leaves:
@@ -263,44 +299,73 @@ class _Builder:
             elif all(s.risk.excluded for s in group):
                 reasons = sorted({r for s in group for r in s.risk.excluded})
                 self.issues.append(f"{name}无解 · " + "、".join(reasons))
-        return _limit(sales, 20, DIRECTION[direction], self.issues)
+        return sales
+
+    def _separate(self, outgoing, returning, rooms) -> Iterator[Combination]:
+        for out, back, room in product(outgoing or [None], returning or [None], rooms or [None]):
+            yield self._combine(
+                [s for s in (out, back, room) if s],
+                out and out.item.quote.id,
+                back and back.item.quote.id,
+                room and room.item.quote.id,
+            )
+
+    def _bundled(self, sales, rooms) -> Iterator[Combination]:
+        for sale in sales:
+            b = sale.item
+            for room in [None] if b.stay_id else rooms or [None]:
+                yield self._combine(
+                    [sale, room] if room else [sale],
+                    b.out_id,
+                    b.back_id,
+                    b.stay_id or (room and room.item.quote.id),
+                    b,
+                )
+
+    def _limit_direction(self, group, peers, rooms, direction):
+        paired = set()
+
+        def trials(sale):
+            t = sale.item
+            opposite = sorted(
+                peers, key=lambda p: (bool(station_changes(t, p.item)), p.item.quote.id)
+            )
+            for peer in opposite or [None]:
+                other = [peer] if peer else []
+                sides = ([sale], other) if direction == "out" else (other, [sale])
+                for candidate in self._separate(*sides, rooms):
+                    if not candidate.excluded and peer and not station_changes(t, peer.item):
+                        paired.add(t.quote.id)
+                    yield candidate
+
+        return _limit(group, 20, DIRECTION[direction], self.issues, trials, paired)
 
     def generate(self) -> list[Combination]:
         independent = [self._sale(t) for t in self.snapshot.transports if t.separate]
         outgoing = self._directions(independent, "out")
         returning = self._directions(independent, "back")
-        rooms = _limit(
-            [self._sale(s) for s in self.snapshot.stays if s.separate], 10, "住宿", self.issues
-        )
+        rooms = [self._sale(s) for s in self.snapshot.stays if s.separate]
         bundles = [self._sale(b) for b in self.snapshot.bundles]
-        tickets = _limit([s for s in bundles if not s.item.stay_id], 20, "联票", self.issues)
-        packages = _limit([s for s in bundles if s.item.stay_id], 20, "套餐", self.issues)
+        tickets = [s for s in bundles if not s.item.stay_id]
+        packages = [s for s in bundles if s.item.stay_id]
+
+        def room_trials(room):
+            if outgoing or returning or not tickets:
+                yield from self._separate(outgoing, returning, [room])
+            yield from self._bundled(tickets, [room])
+
+        def bundle_trials(sale):
+            return self._bundled([sale], rooms)
+
+        rooms = _limit(rooms, 10, "住宿", self.issues, room_trials, set())
+        outgoing = self._limit_direction(outgoing, returning, rooms, "out")
+        returning = self._limit_direction(returning, outgoing, rooms, "back")
+        tickets = _limit(tickets, 20, "联票", self.issues, bundle_trials, set())
+        packages = _limit(packages, 20, "套餐", self.issues, bundle_trials, set())
         results = []
-        # An absent dimension has one empty choice, never a fabricated offer.
         if outgoing or returning or (rooms and not tickets):
-            for out, back, room in product(
-                outgoing or [None], returning or [None], rooms or [None]
-            ):
-                results.append(
-                    self._combine(
-                        [s for s in (out, back, room) if s],
-                        out and out.item.quote.id,
-                        back and back.item.quote.id,
-                        room and room.item.quote.id,
-                    )
-                )
-        for sale in tickets + packages:
-            b = sale.item
-            for room in [None] if b.stay_id else rooms or [None]:
-                results.append(
-                    self._combine(
-                        [sale, room] if room else [sale],
-                        b.out_id,
-                        b.back_id,
-                        b.stay_id or (room and room.item.quote.id),
-                        b,
-                    )
-                )
+            results.extend(self._separate(outgoing, returning, rooms))
+        results.extend(self._bundled(tickets + packages, rooms))
         if not results:
             self.issues.append("没有可展示的独立报价、联票或套餐")
         elif all(c.group == "excluded" for c in results):

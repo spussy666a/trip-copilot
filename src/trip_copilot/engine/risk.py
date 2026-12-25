@@ -96,6 +96,22 @@ def check_departure(query: TripQuery, t: TransportOffer, now: datetime | None) -
     return risk
 
 
+def station_changes(out: TransportOffer, back: TransportOffer) -> list[str]:
+    if out.origin == back.destination and out.destination == back.origin:
+        return []
+    kind = "异机场" if out.mode == back.mode == "flight" else "异车站"
+    if out.mode != back.mode:
+        kind = "机场与车站不同"
+    return [
+        f"往返{kind} · {side}为{a}和{b}，请分别安排接驳"
+        for side, a, b in (
+            ("出发地", out.origin, back.destination),
+            ("目的地", out.destination, back.origin),
+        )
+        if a != b
+    ]
+
+
 def check_room(query: TripQuery, stay: StayOffer, now: datetime, *, package: bool) -> Risk:
     risk = Risk()
     if not stay.room or not stay.plan:
@@ -184,6 +200,13 @@ def journey(
             risk.verify(f"能否按时{goal}尚不确定")
     if out and stay:
         _check_arrival(risk, query, stay, earliest, end_at)
+    if out and end_at and end_at.hour < 6:
+        risk.warnings.append(f"凌晨到店 · {end_at:%m-%d %H:%M}，请核对首晚留房和前台接待")
+    if not out and depart.weekday() == 6:
+        if end_at and end_at.weekday() == 0:
+            risk.warnings.append(f"周一到家 · {end_at:%m-%d %H:%M}，请预留休息时间")
+        elif end_at is None and (earliest.date() > depart.date() or earliest.hour >= 23):
+            risk.verify(f"可能周一到家，最早 {earliest:%m-%d %H:%M} 出站，回家接驳耗时未知")
     return Journey(risk, minutes, start_at, end_at)
 
 
