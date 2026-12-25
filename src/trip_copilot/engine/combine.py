@@ -63,7 +63,7 @@ class Sale:
 @dataclass(slots=True)
 class Route:
     journey: Journey
-    transfers: dict[str, Bill]
+    bill: Bill
 
 
 def _limit(
@@ -71,7 +71,7 @@ def _limit(
     limit: int,
     name: str,
     issues: list[str],
-    trials: Callable[[Sale], Iterator[Combination]],
+    witness: Callable[[Sale], Combination | str],
     paired: set[str],
     now: datetime,
 ) -> list[Sale]:
@@ -80,22 +80,12 @@ def _limit(
     strata = defaultdict(list)
     rejected = Counter()
     for sale in sales:
-        rejection = next(iter(sale.risk.excluded), None)
-        stale = expired(sale.risk.expires_at, now)
-        history_only = False
-        if not rejection:
-            for c in trials(sale):
-                if c.excluded:
-                    if not history_only:
-                        rejection = c.excluded[0]
-                    continue
-                rejection = None
-                history_only = expired(c.expires_at, now)
-                if not history_only or stale:
-                    break
-        if rejection:
-            rejected[rejection] += 1
+        match = sale.risk.excluded[0] if sale.risk.excluded else witness(sale)
+        if isinstance(match, str):
+            rejected[match] += 1
             continue
+        stale = expired(sale.risk.expires_at, now)
+        history_only = expired(match.expires_at, now)
         quality = 2 if sale.price is None else int(sale.risk.pending or bool(sale.bill.missing))
         priority = (history_only, stale, quality)
         strata[priority, getattr(sale.item, "mode", "")].append(sale)
@@ -144,7 +134,8 @@ class _Builder:
         self.now = now
         self.transports = {t.quote.id: t for t in snapshot.transports}
         self.stays = {s.quote.id: s for s in snapshot.stays}
-        self.routes: dict[tuple[str, str | None], Route] = {}
+        self.routes: dict[tuple[str, str | None, tuple[str, ...]], Route] = {}
+        self.witnesses = {}
         self.transfers = {
             (t.slot, t.transport_id, t.stay_id): (t, price_transfer(query, t))
             for t in snapshot.transfers
@@ -185,8 +176,8 @@ class _Builder:
                 return self.transfers[key]
         return None, Bill(missing=[SLOTS[slot] + "缺价"])
 
-    def _route(self, ticket: str, stay: str | None) -> Route:
-        key = ticket, stay
+    def _route(self, ticket: str, stay: str | None, included: tuple[str, ...]) -> Route:
+        key = ticket, stay, included
         if key not in self.routes:
             t = self.transports[ticket]
             start_slot, end_slot = t.direction + "_start", t.direction + "_end"
@@ -211,8 +202,29 @@ class _Builder:
                 leg.risk.expires_at = leg.start_at
                 if leg.start_at <= self.now:
                     leg.risk.verify(DIRECTION[t.direction] + "建议动身时间已过")
-            self.routes[key] = Route(leg, {start_slot: a, end_slot: b})
+            bill = Bill()
+            for slot, part in ((start_slot, a), (end_slot, b)):
+                if slot not in included:
+                    bill.charges.extend(part.charges)
+                    bill.missing.extend(part.missing)
+                    bill.known += part.known
+                    bill.estimates += part.estimates
+                    bill.has_estimates |= part.has_estimates
+            self.routes[key] = Route(leg, bill)
         return self.routes[key]
+
+    def _connection(self, out_id, back_id, stay_id, out, back):
+        arrived = out.end_at or self.transports[out_id].arrive_at
+        leaves = back.start_at or self.transports[back_id].depart_at
+        earliest = self.stays[stay_id].earliest if stay_id else None
+        if arrived < leaves and (not earliest or earliest < leaves):
+            return ()
+        errors = []
+        if arrived >= leaves:
+            errors.append("去程抵达与返程出发时间冲突")
+        if earliest and earliest >= leaves:
+            errors.append("最早入住时间不早于返程动身时间")
+        return errors
 
     def _combine(
         self,
@@ -229,28 +241,19 @@ class _Builder:
             bills.append(sale.bill)
         if stay_id is None:
             missing.append("缺少住宿报价")
-        legs = {}
-        for direction, ticket in (("out", out_id), ("back", back_id)):
-            if ticket is None:
+        included = tuple(bundle.includes_transfers) if bundle else ()
+        outbound = self._route(out_id, stay_id, included) if out_id else None
+        inbound = self._route(back_id, stay_id, included) if back_id else None
+        for direction, route in (("out", outbound), ("back", inbound)):
+            if route is None:
                 missing.append(f"缺少{DIRECTION[direction]}交通报价")
-                continue
-            route = self._route(ticket, stay_id)
-            legs[direction] = route.journey
-            risk.extend(route.journey.risk)
-            for slot, bill in route.transfers.items():
-                if bundle and slot in bundle.includes_transfers:
-                    continue
-                bills.append(bill)
-        out, back = legs.get("out"), legs.get("back")
+            else:
+                risk.extend(route.journey.risk)
+                bills.append(route.bill)
+        out, back = outbound and outbound.journey, inbound and inbound.journey
         if out and back:
             risk.warnings.extend(station_changes(self.transports[out_id], self.transports[back_id]))
-            arrived = out.end_at or self.transports[out_id].arrive_at
-            leaves = back.start_at or self.transports[back_id].depart_at
-            if arrived >= leaves:
-                risk.excluded.append("去程抵达与返程出发时间冲突")
-            earliest = self.stays[stay_id].earliest if stay_id else None
-            if earliest and earliest >= leaves:
-                risk.excluded.append("最早入住时间不早于返程动身时间")
+            risk.excluded.extend(self._connection(out_id, back_id, stay_id, out, back))
         charges = []
         known = estimates = 0
         has_estimates = False
@@ -323,49 +326,119 @@ class _Builder:
                 self.issues.append(f"{name}无解 · " + "、".join(reasons))
         return sales
 
+    def _probe(self, sales, out_id, back_id, stay_id, bundle) -> Combination | str:
+        key = out_id, back_id, stay_id, bundle and bundle.quote.id
+        if key in self.witnesses:
+            return self.witnesses[key]
+        included = tuple(bundle.includes_transfers) if bundle else ()
+        out = self._route(out_id, stay_id, included) if out_id else None
+        back = self._route(back_id, stay_id, included) if back_id else None
+        for route in (out, back):
+            if route and route.journey.risk.excluded:
+                return route.journey.risk.excluded[0]
+        if out and back:
+            for reason in self._connection(out_id, back_id, stay_id, out.journey, back.journey):
+                return reason
+        if self.query.hard_budget:
+            bills = [s.bill for s in sales]
+            bills.extend(route.bill for route in (out, back) if route)
+            known = sum(b.known for b in bills)
+            complete = out and back and stay_id and not any(b.missing for b in bills)
+            if known + (sum(b.estimates for b in bills) if complete else 0) > self.query.budget_fen:
+                return "费用超过预算硬上限"
+        match = self._combine(sales, out_id, back_id, stay_id, bundle)
+        if match.excluded:
+            return match.excluded[0]
+        self.witnesses[key] = match
+        return match
+
+    def _witness(self, outgoing=(), returning=(), rooms=(), bundles=()) -> Combination | str:
+        pools = []
+        for choices in (outgoing, returning, rooms, bundles):
+            if not choices:
+                pools.append(([None],))
+                continue
+            live, history = [], []
+            for sale in choices:
+                if not sale.risk.excluded:
+                    pool = history if expired(sale.risk.expires_at, self.now) else live
+                    pool.append(sale)
+            if not live and not history:
+                return choices[0].risk.excluded[0]
+            pools.append([pool for pool in (live, history) if pool])
+
+        fallback = None
+        reason = "已知费用超过预算硬上限"
+        for groups in product(*pools):
+            historical = any(
+                pool[0] and expired(pool[0].risk.expires_at, self.now) for pool in groups
+            )
+            if historical and fallback:
+                return fallback
+            if self.query.hard_budget:
+                floor = sum(min(s.bill.known for s in pool) for pool in groups if pool[0])
+                if floor > self.query.budget_fen:
+                    continue
+            for out, back, room, ticket in product(*groups):
+                sales = [s for s in (out, back, ticket, room) if s]
+                if (
+                    self.query.hard_budget
+                    and sum(s.bill.known for s in sales) > self.query.budget_fen
+                ):
+                    continue
+                bundle = ticket and ticket.item
+                match = self._probe(
+                    sales,
+                    bundle.out_id if bundle else out and out.item.quote.id,
+                    bundle.back_id if bundle else back and back.item.quote.id,
+                    (bundle and bundle.stay_id) or (room and room.item.quote.id),
+                    bundle,
+                )
+                if isinstance(match, str):
+                    reason = match
+                elif historical or not expired(match.expires_at, self.now):
+                    return match
+                else:
+                    fallback = match
+        return fallback or reason
+
     def _separate(self, outgoing, returning, rooms) -> Iterator[Combination]:
         for out, back, room in product(outgoing or [None], returning or [None], rooms or [None]):
-            yield self._combine(
-                [s for s in (out, back, room) if s],
-                out and out.item.quote.id,
-                back and back.item.quote.id,
-                room and room.item.quote.id,
+            out_id = out and out.item.quote.id
+            back_id = back and back.item.quote.id
+            stay_id = room and room.item.quote.id
+            cached = self.witnesses.get((out_id, back_id, stay_id, None))
+            yield cached or self._combine(
+                [s for s in (out, back, room) if s], out_id, back_id, stay_id
             )
 
     def _bundled(self, sales, rooms) -> Iterator[Combination]:
         for sale in sales:
             b = sale.item
             for room in [None] if b.stay_id else rooms or [None]:
-                yield self._combine(
-                    [sale, room] if room else [sale],
-                    b.out_id,
-                    b.back_id,
-                    b.stay_id or (room and room.item.quote.id),
-                    b,
+                stay_id = b.stay_id or (room and room.item.quote.id)
+                cached = self.witnesses.get((b.out_id, b.back_id, stay_id, b.quote.id))
+                yield cached or self._combine(
+                    [sale, room] if room else [sale], b.out_id, b.back_id, stay_id, b
                 )
 
     def _limit_direction(self, group, peers, rooms, direction):
         paired = set()
 
-        def trials(sale):
+        def witness(sale):
             t = sale.item
             opposite = sorted(
                 peers, key=lambda p: (bool(station_changes(t, p.item)), p.item.quote.id)
             )
-            for peer in opposite or [None]:
-                other = [peer] if peer else []
-                sides = ([sale], other) if direction == "out" else (other, [sale])
-                for candidate in self._separate(*sides, rooms):
-                    if (
-                        not candidate.excluded
-                        and not expired(candidate.expires_at, self.now)
-                        and peer
-                        and not station_changes(t, peer.item)
-                    ):
-                        paired.add(t.quote.id)
-                    yield candidate
+            sides = ([sale], opposite) if direction == "out" else (opposite, [sale])
+            match = self._witness(*sides, rooms)
+            if isinstance(match, Combination) and not expired(match.expires_at, self.now):
+                peer_id = match.back_id if direction == "out" else match.out_id
+                if peer_id and not station_changes(t, self.transports[peer_id]):
+                    paired.add(t.quote.id)
+            return match
 
-        return _limit(group, 20, DIRECTION[direction], self.issues, trials, paired, self.now)
+        return _limit(group, 20, DIRECTION[direction], self.issues, witness, paired, self.now)
 
     def generate(self) -> list[Combination]:
         independent = [self._sale(t) for t in self.snapshot.transports if t.separate]
@@ -377,12 +450,20 @@ class _Builder:
         packages = [s for s in bundles if s.item.stay_id]
 
         def room_trials(room):
-            if outgoing or returning or not tickets:
-                yield from self._separate(outgoing, returning, [room])
-            yield from self._bundled(tickets, [room])
+            if tickets and not (outgoing or returning):
+                return self._witness(rooms=[room], bundles=tickets)
+            separate = self._witness(outgoing, returning, [room])
+            if (
+                not tickets
+                or isinstance(separate, Combination)
+                and not expired(separate.expires_at, self.now)
+            ):
+                return separate
+            bundled = self._witness(rooms=[room], bundles=tickets)
+            return bundled if isinstance(bundled, Combination) else separate
 
         def bundle_trials(sale):
-            return self._bundled([sale], rooms)
+            return self._witness(rooms=[] if sale.item.stay_id else rooms, bundles=[sale])
 
         rooms = _limit(rooms, 10, "住宿", self.issues, room_trials, set(), self.now)
         outgoing = self._limit_direction(outgoing, returning, rooms, "out")

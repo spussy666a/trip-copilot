@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from trip_copilot.engine.combine import build_report
+from trip_copilot.engine.combine import _Builder, build_report
 from trip_copilot.engine.ranking import rank_combinations, recommend
 from trip_copilot.inputs import read_snapshot
 from trip_copilot.models import CN, Combination
@@ -283,3 +283,49 @@ def test_hard_constraints_precede_limit(constraint):
     assert report.recommended_ids
     assert {getattr(c, direction + "_id") for c in report.combinations} == {direction + "1.24"}
     assert any("硬约束" in msg and "24" in msg for msg in report.issues)
+
+
+@pytest.mark.parametrize("case", ["expired", "budget", "last", "unknown"])
+def test_trial_work_is_bounded_without_losing_the_only_match(case, monkeypatch):
+    sample = many_offers(30, 30)
+    sample.query.hard_budget = case != "expired"
+    sample.query.budget_fen = {"budget": 330000, "last": 352000, "unknown": 210000}.get(
+        case, 400000
+    )
+    for i, item in enumerate([*sample.transports, *sample.stays]):
+        if hasattr(item, "mode"):
+            item.mode = "flight"
+        item.quote.amount_fen -= (i % 30) * 100
+        if case == "expired" and getattr(item, "direction", "") == "back":
+            item.quote.expires_at = NOW
+        if case in ("last", "unknown") and i % 30 < 29:
+            item.quote.amount_fen += 20000
+    if case == "unknown":
+        sample.transports[29].quote.basis = "lead"
+        sample.transports[29].quote.amount_fen = None
+    calls = 0
+    original = _Builder._combine
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(_Builder, "_combine", counted)
+    report = build_report(sample, NOW)
+    assert calls <= len(report.combinations) + 90
+    if case == "expired":
+        assert len(report.combinations) == 4000
+        assert all(c.expires_at == NOW for c in report.combinations)
+        assert not report.recommended_ids
+    else:
+        (c,) = report.combinations
+        if case == "budget":
+            assert c.excluded and not report.recommended_ids
+        else:
+            assert c.id == "out1.29|back1.29|stay1.29|"
+            if case == "unknown":
+                assert c.total_fen is None and c.known_fen == 200000
+                assert c.group == "pending" and not report.recommended_ids
+            else:
+                assert c.total_fen == 352000 and report.recommended_ids == [c.id]
