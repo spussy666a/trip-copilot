@@ -35,6 +35,11 @@
     <div id="query" class="grid-lines"></div>
   </details>
   <div id="diagnosis" role="status" hidden></div>
+  <section id="rerun" class="alert" hidden>
+    <div class="heading"><b>当前报价已过期，仅供复盘</b><button id="copy-rerun">复制重查命令</button></div>
+    <p id="rerun-hint">在项目目录运行命令重新查询。运行前请确认日期和渠道。</p>
+    <textarea id="rerun-command" aria-label="重查命令" rows="2" readonly></textarea>
+  </section>
   <section id="current" aria-label="当前选择">
     <div class="hero">
       <div>
@@ -72,10 +77,19 @@
     <div class="filters">
       <label>去程 <select id="filter-out"><option value="">全部方式</option><option value="flight">飞机</option><option value="rail">高铁</option></select></label>
       <label>返程 <select id="filter-back"><option value="">全部方式</option><option value="flight">飞机</option><option value="rail">高铁</option></select></label>
-      <label><input type="checkbox" id="within">预算内</label>
       <label><input type="checkbox" id="refundable">可取消</label>
       <label title="排除 23:00 至次日 06:00 前抵达或跨日到站的班次"><input type="checkbox" id="daytime">避开晚到</label>
       <button id="reset" class="quiet">清除筛选</button>
+    </div>
+    <div id="budgets" role="group" aria-label="按预算筛选">
+      <button data-budget="" aria-pressed="true">全部</button>
+      <button data-budget="within" id="within">已核实预算内 <b></b></button>
+      <button data-budget="reference">参考价低于预算（待核缺项） <b></b></button>
+      <button data-budget="over">已确认超预算 <b></b></button>
+      <button data-budget="unknown">价格未知 <b></b></button>
+      <button data-budget="estimated">含估算 <b></b></button>
+      <button data-budget="referenceHigh">参考小计达到或超过预算 <b></b></button>
+      <p class="hint" id="budget-note"></p>
     </div>
   </section>
   <div id="conflict" class="alert" role="status" hidden></div>

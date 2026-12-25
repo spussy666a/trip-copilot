@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from trip_copilot.models import CN, Charge, Combination, Snapshot, TripReportPayload
+from trip_copilot.models import CN, Charge, Combination, ProviderStatus, Snapshot, TripReportPayload
 from trip_copilot.report import render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sha-ctu-weekend.json"
@@ -27,6 +27,7 @@ def payload():
         back_id="back1",
         stay_id="stay1",
         group="estimated",
+        price_display_state="estimated",
         known_fen=340000,
         estimated_fen=12000,
         total_fen=352000,
@@ -223,6 +224,59 @@ def test_private_note_cannot_damage_structure(payload):
 def test_future_schema_fails_closed(payload):
     with pytest.raises(ValueError, match="schema_version"):
         render(payload.model_copy(update={"schema_version": 3}))
+
+
+def test_rerun_only_repeats_public_fliggy_conditions(payload):
+    payload.demo = False
+    payload.provider_status["fliggy.flight.out"] = ProviderStatus(status="ok")
+    payload.provider_status["fliggy.hotel"] = ProviderStatus(status="empty")
+    payload.provider_status["tuniu"] = ProviderStatus(status="ok")
+    payload.query.start_location = "PRIVATE"
+    payload.query.hotel_area = "春熙路 & unsafe"
+    command = extract(render(payload))["rerun_command"]
+    assert "--from 上海 --to 成都" in command and "--adults 2 --rooms 1" in command
+    assert "--out-window 18:00-23:59 --back-window 18:00-23:59" in command
+    assert "--provider fliggy.flight --provider fliggy.hotel" in command
+    assert not re.search(r"PRIVATE|unsafe|&|tuniu|fliggy.rail|[\\/]", command)
+    payload.query.origin = "上海; unsafe"
+    assert extract(render(payload))["rerun_command"].endswith("--input trip.json")
+
+
+@pytest.mark.skipif(not NODE, reason="Budget filtering requires Node.js")
+def test_budget_counts_do_not_promote_estimates_or_expired_references(payload):
+    html = render(payload)
+    program = (
+        script(html).split("(() => {", 1)[0]
+        + r"""
+const assert = require("node:assert/strict");
+const data = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const [estimate] = data.combinations;
+const verified = {...estimate, price_display_state:"verified", group:"complete"};
+const unknown = {...estimate, price_display_state:"unpriced", group:"pending",
+    known_fen:0, total_fen:null, balance_fen:null, missing:["房费"]};
+const reference = {...unknown, price_display_state:"reference_only", reference_subtotal_fen:259000};
+assert.equal(dataTier(data, estimate, "estimated"), "演示样例");
+data.demo = false;
+assert.equal(dataTier(data, verified, "complete"), "已核实报价");
+assert.equal(dataTier(data, reference, "pending"), "候选参考");
+assert.equal(dataTier(data, verified, "expired"), "历史过期");
+data.combinations = [
+    {...verified, id:"a"}, {...verified, id:"b", known_fen:410000, total_fen:410000, balance_fen:-10000},
+    {...unknown, id:"c"}, {...reference, id:"d"}, {...estimate, id:"e"},
+    {...reference, id:"f", reference_subtotal_fen:400000},
+    {...reference, id:"g", expires_at:"2026-01-01T00:00:00Z"}
+];
+const index = comparisonIndex(data);
+for(const [i,budget] of ["within","over","unknown","reference","estimated","referenceHigh"].entries()) {
+    const result = index.filter({budget}, {}, .5, Date.parse("2026-12-25T00:00:00Z"));
+    assert.equal(result.counts[budget],1);
+    assert.deepEqual([...result.visible].map(c=>c.id),["abcdef"[i]]);
+}
+"""
+    )
+    subprocess.run(
+        [NODE, "-e", program], input=json.dumps(extract(html)), text=True, check=True, timeout=15
+    )
 
 
 @pytest.mark.skipif(not NODE, reason="Pure JS interaction tests require Node.js")

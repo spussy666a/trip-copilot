@@ -153,6 +153,8 @@ def test_mixed_leads_keep_early_round_trip_even_when_cheaper_choices_exist():
         if i % 35 != 34:
             t.destination += "异站"
     report = build_report(s, NOW)
+    selected = next(c for c in report.combinations if c.id == report.selected_id)
+    assert selected.reference_subtotal_fen and not report.recommended_ids
     assert any(
         c.out_id == "out1.34" and c.back_id == "back1.34" and c.reference_subtotal_fen == 263600
         for c in report.combinations

@@ -28,11 +28,16 @@
         return full ? local : local.slice(5, 16);
     }
     const journey = t => t && Math.round((Date.parse(t.arrive_at) - Date.parse(t.depart_at)) / 60000);
-    const estimate = c => c.group === "estimated" || c.charges.some(line => line.estimated);
-    const partial = c => data.legacy || c.total_fen == null || c.missing.length > 0;
-    const amount = c => money(partial(c) ? c.known_fen : c.total_fen);
-    const priceLabel = c => data.legacy ? "去程小计（含住宿）" : partial(c) ? "已知小计"
+    const estimate = c => c.price_display_state === "estimated";
+    const partial = c => data.legacy || c.total_fen == null || c.missing.length > 0 ||
+        ["reference_only", "unpriced"].includes(c.price_display_state);
+    const amount = c => partial(c) ? "价格待核实" : money(c.total_fen);
+    const priceLabel = c => data.legacy ? "去程小计（含住宿）" : partial(c) ? "全团总价"
         : estimate(c) ? "预计总额" : "全团总价";
+    const reference = c => c.price_display_state === "reference_only"
+        ? "票面参考小计 " + money(c.reference_subtotal_fen) : "";
+    const travelRisks = c => [...c.excluded, ...c.warnings].filter(
+        text => /最晚到店|最晚到家|留房|周一到家|凌晨到店|往返异|往返机场与车站/.test(text));
     const packageName = b => b.stay_id ? "往返住宿套餐" : "往返联票";
     const yes = (v, positive, negative) => v == null ? "待核实" : v ? positive : negative;
     const join = xs => xs.filter(Boolean).join(" · ");
@@ -57,7 +62,8 @@
     function budget(c) {
         if (query.budget_fen == null) return "未设置预算";
         if (data.legacy) return "缺返程，不计算结余";
-        if (partial(c)) return c.balance_fen < 0 ? "至少超 " + money(-c.balance_fen) : "费用待补齐";
+        if (partial(c)) return c.known_fen > query.budget_fen
+            ? "至少超 " + money(c.known_fen - query.budget_fen) : "费用待补齐";
         if (c.balance_fen == null) return "预算待核实";
         return (estimate(c) ? "预计" : "") + (c.balance_fen < 0 ? "超 " : "余 ")
             + money(Math.abs(c.balance_fen));
@@ -89,6 +95,7 @@
     const generation = Date.parse(data.generated_at);
     const clock = () => Math.max(generation, Date.now());
     let now = clock(), previous = null, locks = {}, result, active, page = 0;
+    let budgetMode = "";
     let current = ids.get(data.selected_id) || ids.get(data.recommended_ids[0]) || data.combinations[0];
     const storageKey = "trip-copilot:v2:" + data.generated_at + ":" + data.selected_id;
     try {
@@ -107,7 +114,9 @@
         const unit = {person: "每人", group: "全团", room_night: "间夜", first_night: "首晚",
             nightly_average: "每间夜均价", unknown: "单位待核实"};
         return join([q.source, q.id, basis[q.basis], q.reference, unit[q.unit],
-            yes(q.tax_included, "已含税", "未含税"),
+            q.raw_price && "渠道掩码价 " + q.raw_price + "，未提供完整价格",
+            "税费 " + yes(q.tax_included, "已含税", "未含税"),
+            q.reference_quantity != null && "参考余量 " + q.reference_quantity + "（同价库存未核实）",
             q.available == null ? "余量待核实" : q.available === 0 ? "售罄" : "余量 " + q.available,
             "采集 " + date(q.observed_at, true),
             q.expires_at && "有效至 " + date(q.expires_at, true)]);
@@ -135,7 +144,10 @@
     function setup() {
         $("route").textContent = query.origin + (data.legacy ? " → " : " ⇄ ") + query.destination;
         document.title = $("route").textContent + " · Trip Copilot" + (data.demo ? " · 演示" : "");
-        $("mode").textContent = data.legacy ? "旧版演示 · 缺返程" : data.demo ? "演示 · 虚拟数据" : "离线快照";
+        $("mode").textContent = "查询诊断";
+        $("rerun-command").value = data.rerun_command;
+        if (data.rerun_command.includes("--input trip.json"))
+            $("rerun-hint").textContent = "先在项目目录准备只含查询条件的 trip.json，再运行命令。";
         const nights = (Date.parse(query.checkout) - Date.parse(query.checkin)) / 86400000;
         $("trip").textContent = join([query.depart + " — " + query.return_date, query.adults + " 位成人",
             query.rooms + " 间 " + nights + " 晚", query.hotel_area]);
@@ -178,7 +190,10 @@
             const row = div(null, "source");
             row.append(node("b", name), tag(status[p.status],
                 ["ok","cached"].includes(p.status) ? "" : "warn"));
-            row.append(div(join([p.reason, p.observed_at && date(p.observed_at, true),
+            row.append(div(join([p.reason, p.upstream_window && "渠道出发小时 " + p.upstream_window,
+                p.upstream_count != null && "返回 " + p.upstream_count + " 条",
+                p.possibly_truncated && "渠道列表可能截断，仍按所选分钟筛选",
+                p.observed_at && date(p.observed_at, true),
                 p.retry_at && "可重试 " + date(p.retry_at, true),
                 p.missing_fields.length && "缺少 " + p.missing_fields.join("、"), "调用 " + p.calls + " 次"]), "hint"));
             $("provider-status").append(row);
@@ -198,7 +213,7 @@
         $("raw-options").hidden = !$("offers").childElementCount;
         if (times.length) $("as-of").textContent = "最近采集 " + date(Math.max(...times), true) + "。";
         $("weight").value = query.time_weight;
-        $("within").disabled = data.legacy || query.budget_fen == null;
+        $("budgets").hidden = data.legacy || query.budget_fen == null;
         $("filter-back").disabled = data.legacy;
         for (const a of ["flight","rail"]) for (const b of ["flight","rail"]) {
             const list = data.combinations.filter(c => meta.get(c).out?.mode === a && meta.get(c).back?.mode === b);
@@ -354,15 +369,19 @@
         const c = current, m = meta.get(c), group = groupOf(c, now);
         for (const id of ["current", "itinerary", "bill", "share", "plot"]) $(id).dataset.id = c.id;
         $("current").dataset.group = group;
+        $("current").dataset.partial = partial(c);
+        $("mode").textContent = dataTier(data, c, group);
+        $("rerun").hidden = group !== "expired" || data.demo;
         $("evidence").textContent = groups[group] + " · " + priceLabel(c);
         $("total").textContent = amount(c);
-        const subtotals = join(["已知 " + money(c.known_fen), estimate(c) && "估算 " + money(c.estimated_fen)]);
+        const subtotals = join([reference(c), c.known_fen > 0 && "已知小计 " + money(c.known_fen),
+            c.estimated_fen > 0 && "估算 " + money(c.estimated_fen)]);
         $("subtotal").textContent = subtotals;
         $("budget-label").textContent = query.budget_fen == null ? "预算" : "预算 " + money(query.budget_fen);
         $("balance").textContent = budget(c);
         $("balance").className = c.balance_fen < 0 ? "over" : "";
         $("delta").textContent = previous ? "较上次选择 " + difference(c, previous)
-            : partial(c) ? "仅计已知费用，详见账单" : "含交通、住宿及接驳";
+            : partial(c) ? "待核实费用见账单" : "含交通、住宿及接驳";
         $("duration-label").textContent = data.legacy ? "去程" : "往返";
         $("duration").textContent = minutes(data.legacy ? c.out_minutes : m.time);
         $("ticket-time").textContent = "票面在途 " + minutes(m.out && m.back
@@ -380,6 +399,12 @@
         for (const reason of reasons) note(risk, reason, "reason");
         const bill = $("charges");
         bill.replaceChildren();
+        if (reference(c)) {
+            const fares = div(null, "reference");
+            fares.append(node("b", reference(c)));
+            for (const line of [...c.reference_covered_items, ...c.reference_assumptions]) note(fares, line);
+            bill.append(fares);
+        }
         for (const charge of c.charges) {
             const row = div(null, "charge");
             const label = div(charge.label);
@@ -388,8 +413,9 @@
             note(row, join([charge.source, charge.detail]));
             bill.append(row);
         }
-        if (!c.charges.length) note(bill, "暂无费用明细。");
+        if (!c.charges.length) note(bill, "暂无已核实费用。");
         for (const missing of c.missing) note(bill, "待核实 · " + missing, "caution");
+        for (const risk of travelRisks(c)) note(bill, risk, "caution");
         $("bill-sum").replaceChildren(div(subtotals, "hint"), node("b", priceLabel(c) + " " + amount(c)));
         checklist(reasons);
     }
@@ -422,17 +448,19 @@
         if (!$("links").childElementCount) note($("links"), "没有可用直链，请复制清单后按班次和房型核对。");
     }
     let toastTimer;
-    async function copy() {
+    async function copy(field = "checklist") {
+        const rerun = field === "rerun-command";
         try {
-            await navigator.clipboard.writeText($("checklist").value);
-            message("toast", "已复制当前行程核对清单", "");
+            await navigator.clipboard.writeText($(field).value);
+            message("toast", rerun ? "已复制重查命令" : "已复制当前行程核对清单", "");
             clearTimeout(toastTimer);
             toastTimer = setTimeout(() => $("toast").hidden = true, 2500);
         } catch {
-            $("check-details").open = true;
-            $("checklist").focus();
-            $("checklist").select();
-            $("check-details").querySelector("summary").textContent = "浏览器限制了复制，请按 Ctrl+C 或长按复制";
+            if (!rerun) $("check-details").open = true;
+            $(field).focus();
+            $(field).select();
+            const hint = rerun ? $("rerun-hint") : $("check-details").querySelector("summary");
+            hint.textContent = "浏览器限制了复制，请按 Ctrl+C 或长按复制";
         }
     }
 
@@ -450,6 +478,9 @@
         if (m.bundle) tags.append(tag(packageName(m.bundle), "blue"));
         head.append(tags, node("b", join([priceLabel(c), amount(c)]), "price"));
         box.append(head, node("b", join([m.out && route(m.out), m.back && route(m.back)]) || "缺交通"));
+        if (reference(c)) note(box, reference(c), "reference");
+        if (c.reference_missing_items.length)
+            note(box, "待核实 · " + c.reference_missing_items.join("、"), "caution");
         note(box, room(m.stay));
         note(box, m.sales.map(q => q.source + " / " + q.id).join(" · "));
         const timing = join([m.out && "去 " + date(m.out.depart_at), m.back && "返 " + date(m.back.depart_at)]);
@@ -457,8 +488,10 @@
         const better = result.ranks[state]?.dominated.get(c);
         if (better) note(box, "同组可少花 " + money(c.total_fen - better.total_fen)
             + "、少用 " + minutes(m.time - meta.get(better).time) + " · " + titleOf(better));
-        const reasons = riskNotes(c);
-        if (reasons.length) note(box, reasons.slice(0,2).join(" · "), "caution");
+        const reasons = riskNotes(c).filter(r => !c.reference_missing_items.includes(r));
+        const travel = travelRisks(c);
+        if (travel.length) note(box, travel.join(" · "), "caution");
+        note(box, reasons.filter(r => !travel.includes(r)).slice(0,2).join(" · "), "caution");
         const foot = div(null,"heading foot");
         const diff = difference(c, current);
         foot.append(node("span", diff ? "比当前 " + diff : budget(c), "hint"));
@@ -506,7 +539,8 @@
         $("page-number").textContent = (page + 1) + " / " + pages;
         $("prev").disabled = !page;
         $("next").disabled = page + 1 >= pages;
-        $("count").textContent = "符合筛选 " + result.visible.size + " / " + ids.size;
+        $("count").textContent = budgetMode ? "此预算分类 " + result.visible.size + " 组"
+            : "符合筛选 " + result.visible.size + " / " + ids.size;
     }
     const canvas = $("scatter");
     let points = [];
@@ -596,8 +630,18 @@
         const weight = Number($("weight").value);
         $("weight-value").textContent = "省时权重 " + Math.round(weight * 100) + "%";
         result = filter({out: $("filter-out").value, back: $("filter-back").value,
-            daytime: $("daytime").checked, within: $("within").checked,
+            daytime: $("daytime").checked, budget: budgetMode,
             refundable: $("refundable").checked}, locks, weight, now);
+        for (const button of $("budgets").querySelectorAll("button")) {
+            const key = button.dataset.budget;
+            button.setAttribute("aria-pressed", key === budgetMode);
+            if (!key) continue;
+            button.querySelector("b").textContent = result.counts[key];
+            button.hidden = ["estimated", "referenceHigh"].includes(key) && !result.counts[key] && key !== budgetMode;
+        }
+        $("budget-note").textContent = result.counts.within
+            ? "参考小计不含待核费用。过期方案不计入预算分类。"
+            : "暂无已核实的预算内方案。缺价或含估算不代表超预算，过期方案不计入分类。";
         if (resetPage || !result.groups[active]?.length) {
             active = Object.keys(groups).find(key => result.groups[key].length);
             page = 0;
@@ -628,7 +672,8 @@
     }
     function reset() {
         $("filter-out").value = $("filter-back").value = "";
-        for (const id of ["within","refundable","daytime"]) $(id).checked = false;
+        budgetMode = "";
+        for (const id of ["refundable","daytime"]) $(id).checked = false;
         update(true);
     }
     let timer;
@@ -641,13 +686,17 @@
     }
     setup();
     if (!current) return;
-    $("copy").onclick = $("copy-again").onclick = copy;
+    $("copy").onclick = $("copy-again").onclick = () => copy();
+    $("copy-rerun").onclick = () => copy("rerun-command");
+    for (const button of $("budgets").querySelectorAll("button")) {
+        button.onclick = () => { budgetMode = button.dataset.budget; update(true); };
+    }
     $("prev").onclick = () => { page--; list(); };
     $("next").onclick = () => { page++; list(); };
     $("reset").onclick = reset;
     $("unlock").onclick = () => { locks = {}; update(true); };
     $("weight").oninput = () => update(false, true);
-    for (const id of ["filter-out","filter-back","within","refundable","daytime"]) {
+    for (const id of ["filter-out","filter-back","refundable","daytime"]) {
         $(id).onchange = () => update(true);
     }
     window.addEventListener("resize", plot);

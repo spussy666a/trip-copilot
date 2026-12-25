@@ -223,6 +223,44 @@ def _safe_link(value: str | None) -> str | None:
     return f"https://{host}{url.path or '/'}"
 
 
+def _rerun(data: dict) -> str:
+    query = data["query"]
+    args = ["uv run trip-copilot plan --no-llm"]
+    if data["demo"]:
+        return args[0] + " --mock"
+    for name in ("flight", "rail", "hotel"):
+        if any(
+            key.split(".")[:2] == ["fliggy", name] and status["status"] != "disabled"
+            for key, status in data["provider_status"].items()
+        ):
+            args.append("--provider fliggy." + name)
+    if query["rooms"] != 1 or not all(
+        re.fullmatch(r"[\u3400-\u9fff]{1,24}", query[key]) for key in ("origin", "destination")
+    ):
+        return " ".join([*args, "--input trip.json"])
+    args.extend(
+        [
+            "--from " + query["origin"],
+            "--to " + query["destination"],
+            "--depart " + query["depart"],
+            "--return " + query["return_date"],
+            "--checkin " + query["checkin"],
+            "--checkout " + query["checkout"],
+            "--out-window " + query["out_window"],
+            "--back-window " + query["back_window"],
+            f"--adults {query['adults']} --rooms 1",
+        ]
+    )
+    if re.fullmatch(r"[\u3400-\u9fff]{1,24}", query["hotel_area"]):
+        args.append("--hotel-area " + query["hotel_area"])
+    if query["budget_fen"] is not None:
+        args.append(f"--budget {query['budget_fen'] // 100}.{query['budget_fen'] % 100:02}")
+    for key in ("hotel_by", "arrive_by"):
+        if query[key]:
+            args.append("--" + key.replace("_", "-") + " " + query[key])
+    return " ".join(args)
+
+
 def _public_data(payload: TripReportPayload) -> dict:
     data = payload.model_dump(mode="json", include=_PUBLIC)
     private = {payload.query.start_location, payload.query.end_location}
@@ -295,6 +333,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                     entry["quote"]["link"] = link
         else:
             data[key] = scrub(value, key)
+    data["rerun_command"] = _rerun(data)
     # Each sale is shared by many combinations. The HTML wire format stores
     # each sanitized charge once. The view resolves references before ranking.
     charge_ids = {}

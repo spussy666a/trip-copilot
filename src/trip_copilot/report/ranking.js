@@ -1,5 +1,12 @@
 "use strict";
 
+function dataTier(data, c, group) {
+    if (data.legacy) return "演示样例 · 缺返程";
+    if (data.demo) return "演示样例";
+    if (group === "expired") return "历史过期";
+    return group === "complete" && c.price_display_state === "verified" ? "已核实报价" : "候选参考";
+}
+
 // The browser reorders existing combinations only. No itinerary or charge is built here.
 function comparisonIndex(data) {
     const offers = new Map([...data.transports, ...data.stays, ...data.bundles]
@@ -47,9 +54,18 @@ function comparisonIndex(data) {
             && (!filters.back || m.back?.mode === filters.back)
             && (!filters.daytime || !m.late)
             && (!filters.refundable || (!m.bundle?.stay_id && m.stay?.refundable === true &&
-                (!m.stay.cancel_by || Date.parse(m.stay.cancel_by) > now)))
-            && (!filters.within || (c.balance_fen != null && c.balance_fen >= 0 &&
-                c.total_fen != null && !c.missing.length && !data.legacy));
+                (!m.stay.cancel_by || Date.parse(m.stay.cancel_by) > now)));
+    }
+    function budgetGroup(c, group) {
+        const limit = data.query.budget_fen;
+        if (group === "expired" || data.legacy || limit == null) return null;
+        if (c.known_fen > limit) return "over";
+        if (group === "complete" && c.price_display_state === "verified" && c.balance_fen != null)
+            return c.balance_fen < 0 ? "over" : "within";
+        if (c.price_display_state === "reference_only" && c.reference_subtotal_fen != null)
+            return c.reference_subtotal_fen < limit ? "reference" : "referenceHigh";
+        if (c.price_display_state === "estimated") return "estimated";
+        return "unknown";
     }
     function compare(a, b) {
         return a.warnings.length - b.warnings.length || a.total_fen - b.total_fen
@@ -91,13 +107,19 @@ function comparisonIndex(data) {
     function filter(filters, locks, weight, now) {
         const groups = {complete: [], estimated: [], pending: [], excluded: [], expired: []};
         const visible = new Set();
+        const counts = {within: 0, reference: 0, over: 0, unknown: 0, estimated: 0, referenceHigh: 0};
+        const mode = filters.budget || (filters.within ? "within" : "");
         for (const c of data.combinations) {
             if (!allowed(c, filters, locks, now)) continue;
-            groups[groupOf(c, now)].push(c);
+            const group = groupOf(c, now);
+            const category = budgetGroup(c, group);
+            if (category) counts[category]++;
+            if (mode && mode !== category) continue;
+            groups[group].push(c);
             visible.add(c);
         }
         const ranks = {complete: rank(groups.complete, weight), estimated: rank(groups.estimated, weight)};
-        return {groups, ranks, visible, best: ranks.complete || ranks.estimated};
+        return {groups, ranks, visible, counts, best: ranks.complete || ranks.estimated};
     }
     return {meta, ids, offers, filter, groupOf};
 }

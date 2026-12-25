@@ -388,7 +388,22 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
         if selected and not any(c.id == selected for c in combinations):
             builder.issues.append("原选择在本次结果中无匹配，请解除选择后重新比较")
     else:
-        selected = combinations[0].id if combinations else None
+        selected = (
+            next(
+                (
+                    c.id
+                    for c in combinations
+                    if c.group == "pending"
+                    and c.reference_subtotal_fen is not None
+                    and (not c.expires_at or c.expires_at > now)
+                ),
+                None,
+            )
+            if not recommended
+            else recommended[0]
+        )
+        if not selected and combinations:
+            selected = combinations[0].id
     return TripReportPayload(
         **{key: getattr(snapshot, key) for key in Snapshot.model_fields},
         generated_at=now,

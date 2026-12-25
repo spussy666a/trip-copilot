@@ -65,11 +65,13 @@ def check_node_runtime(node: str) -> str | None:
 
 def _exit_error(runtime: str, code: int, stderr: bytes) -> QueryFailure:
     markers = re.findall(
-        rb"\b(?:UV_HANDLE_CLOSING|ERR_[A-Z_]{1,32}|MODULE_NOT_FOUND|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|[45][0-9]{2})\b",
+        rb"\b(?:UV_HANDLE_CLOSING|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ECONNRESET|"
+        rb"ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|"
+        rb"ERR_TLS_CERT_ALTNAME_INVALID|ERR_INVALID_ARG_TYPE|ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING)\b",
         stderr[:4096],
     )
     detail = " ".join(m.decode() for m in dict.fromkeys(markers))[:80]
-    if "UV_HANDLE_CLOSING" in detail or code in (3221226505, -1073740791):
+    if b"UV_HANDLE_CLOSING" in markers or code in (3221226505, -1073740791):
         cause = f"本机运行环境不兼容，请用 node -v 检查并切换到 Node {FLIGGY_VERIFIED_NODE_MAJOR}"
     elif "MODULE_NOT_FOUND" in detail:
         cause = "本机缺少飞猪 CLI 依赖"
