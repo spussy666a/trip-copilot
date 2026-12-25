@@ -5,7 +5,7 @@ import pytest
 
 from trip_copilot.engine.combine import build_report
 from trip_copilot.inputs import read_snapshot
-from trip_copilot.models import CN, Bundle, Snapshot, Transfer, TripReportPayload
+from trip_copilot.models import CN, MAX_FEN, Bundle, Snapshot, Transfer, TripReportPayload
 
 NOW = datetime(2026, 12, 23, 10, tzinfo=CN)
 
@@ -358,3 +358,42 @@ def test_reference_limit_is_local_to_combination(sample, adults, outbound, inbou
         assert c.price_display_state == "unpriced"
         assert any("上限" in item for item in c.reference_missing_items)
         assert not c.reference_covered_items
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+@pytest.mark.parametrize("estimated", [False, True])
+def test_strict_total_boundary(sample, estimated, extra):
+    for transfer in sample.transfers:
+        transfer.estimated = estimated
+    sample.transfers[0].amount_fen = MAX_FEN - 349000 + extra
+    c = one(sample)
+    if not extra:
+        assert c.total_fen == MAX_FEN
+        assert c.known_fen + c.estimated_fen == MAX_FEN
+        assert c.balance_fen == 400000 - MAX_FEN
+        assert c.price_display_state == ("estimated" if estimated else "verified")
+    else:
+        assert c.known_fen is c.estimated_fen is c.total_fen is c.balance_fen is None
+        assert c.price_display_state == "unpriced" and c.group == "pending"
+        assert any("超过金额上限" in m for m in c.missing)
+
+
+@pytest.mark.parametrize("part", ["price", "tax", "transfer", "estimated", "night"])
+def test_strict_multiplication_overflow(sample, part):
+    q = sample.transports[0].quote
+    if part == "tax":
+        q.tax_included, q.tax_fen = False, MAX_FEN
+    elif part == "night":
+        sample.stays[0].quote.amount_fen = MAX_FEN
+    elif part == "transfer":
+        sample.transfers[0].cars = 2
+        sample.transfers[0].amount_fen = MAX_FEN
+    else:
+        q.amount_fen = MAX_FEN
+        if part == "estimated":
+            q.basis = "estimate"
+    c = one(sample)
+    assert c.known_fen is c.estimated_fen is c.total_fen is c.balance_fen is None
+    assert c.price_display_state == "unpriced"
+    assert any("超过金额上限" in m for m in c.missing)
+    assert all(0 < charge.amount_fen < MAX_FEN for charge in c.charges)

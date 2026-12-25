@@ -301,8 +301,8 @@ class Combination(Record):
     stay_id: str | None = None
     bundle_id: str | None = None
     charges: list[Charge] = []
-    known_fen: Fen = 0
-    estimated_fen: Fen = 0
+    known_fen: Fen | None = 0
+    estimated_fen: Fen | None = 0
     total_fen: Fen | None = None
     balance_fen: int | None = None
     price_display_state: PriceDisplayState = "unpriced"

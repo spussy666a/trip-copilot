@@ -1,3 +1,6 @@
+import json
+import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -5,7 +8,7 @@ from typer.testing import CliRunner
 
 from trip_copilot.cli import app
 from trip_copilot.inputs import read_snapshot
-from trip_copilot.models import Snapshot, parse_fen
+from trip_copilot.models import CN, Snapshot, parse_fen
 
 SAMPLE = Path("tests/fixtures/sha-ctu-weekend.json")
 
@@ -73,3 +76,42 @@ def test_hotel_deadline_cli(tmp_path):
     )
     assert result.exit_code == 0
     assert "超过最晚到店时间 01-08 22:45" in output.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("keep_large", [False, True])
+def test_cli_strict_overflow_in_trial_and_final_report(tmp_path, expired, keep_large):
+    s = read_snapshot(SAMPLE, {})
+    out, back = s.transports
+    s.transports = [out.model_copy(deep=True) for _ in range(21)]
+    for i, ticket in enumerate(s.transports):
+        ticket.quote.id = f"out{i:02}"
+    large = s.transports[-1]
+    large.arrive_at += timedelta(minutes=5)
+    large.quote.amount_fen = 499_999_900_000
+    if keep_large:
+        s.transports[0].quote.available = 0
+    first = back.model_copy(deep=True)
+    first.quote.id, first.quote.amount_fen = "back0", 10000
+    if expired:
+        first.quote.expires_at = datetime(2026, 12, 21, 9, 1, tzinfo=CN)
+    s.transports.extend([first, back])
+    src, dest = tmp_path / "input.json", tmp_path / "result.html"
+    src.write_text(s.model_dump_json(), encoding="utf8")
+    result = CliRunner().invoke(
+        app, ["plan", "--input", str(src), "--offline", "--output", str(dest)]
+    )
+    assert result.exit_code == 0 and "40 组" in result.stdout
+    html = dest.read_text(encoding="utf8")
+    report = json.loads(re.search(r'id="trip-data">(.*?)</script>', html, re.S)[1])
+    rows = {(c["out_id"], c["back_id"]): c for c in report["combinations"]}
+    assert rows["out01", "back1"]["total_fen"] == 352000
+    assert rows["out01", "back0"]["total_fen"] == 252000
+    if keep_large:
+        assert rows["out20", "back0"]["total_fen"] == 999_999_922_000
+        overflow = rows["out20", "back1"]
+        assert overflow["price_display_state"] == "unpriced"
+        assert overflow["total_fen"] is overflow["balance_fen"] is None
+        assert any("超过金额上限" in m for m in overflow["missing"])
+    else:
+        assert ("out20", "back1") not in rows

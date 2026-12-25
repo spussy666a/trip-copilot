@@ -7,6 +7,7 @@ from datetime import datetime
 from itertools import product, zip_longest
 
 from ..models import (
+    MAX_FEN,
     Bundle,
     Combination,
     Snapshot,
@@ -47,8 +48,11 @@ class Sale:
 
     @property
     def price(self) -> int | None:
+        amount = self.bill.known + self.bill.estimates
+        if amount > MAX_FEN:
+            return None
         if self.bill.charges:
-            return sum(c.amount_fen for c in self.bill.charges)
+            return amount
         return (
             self.bill.reference_fen
             or (self.item.quote.amount_fen if self.item.quote.currency == "CNY" else None)
@@ -219,11 +223,10 @@ class _Builder:
         bundle: Bundle | None = None,
     ) -> Combination:
         risk = Risk()
-        charges, missing = [], []
+        bills, missing = [], []
         for sale in sales:
             risk.extend(sale.risk)
-            charges.extend(sale.bill.charges)
-            missing.extend(sale.bill.missing)
+            bills.append(sale.bill)
         if stay_id is None:
             missing.append("缺少住宿报价")
         legs = {}
@@ -237,8 +240,7 @@ class _Builder:
             for slot, bill in route.transfers.items():
                 if bundle and slot in bundle.includes_transfers:
                     continue
-                charges.extend(bill.charges)
-                missing.extend(bill.missing)
+                bills.append(bill)
         out, back = legs.get("out"), legs.get("back")
         if out and back:
             risk.warnings.extend(station_changes(self.transports[out_id], self.transports[back_id]))
@@ -249,19 +251,30 @@ class _Builder:
             earliest = self.stays[stay_id].earliest if stay_id else None
             if earliest and earliest >= leaves:
                 risk.excluded.append("最早入住时间不早于返程动身时间")
+        charges = []
         known = estimates = 0
         has_estimates = False
-        for charge in charges:
-            if charge.estimated:
-                estimates += charge.amount_fen
-                has_estimates = True
-            else:
-                known += charge.amount_fen
-        if not missing and not (known + estimates) and (has_estimates or not charges):
-            missing.append("请核实全部费用是否免费")
-        total = None if missing else known + estimates
-        reference = reference_summary([s.bill for s in sales], charges, missing) if missing else {}
-        balance = check_budget(self.query, risk, known, total, has_estimates)
+        for bill in bills:
+            charges.extend(bill.charges)
+            if bill.missing:
+                missing.extend(bill.missing)
+            known += bill.known
+            estimates += bill.estimates
+            has_estimates |= bill.has_estimates
+        amount = known + estimates
+        reference = {}
+        if amount > MAX_FEN:
+            if self.query.hard_budget and (not missing or known > self.query.budget_fen):
+                risk.excluded.append("费用超过预算硬上限")
+            missing.append("行程费用超过金额上限，请分项核对")
+            known = estimates = total = balance = None
+        else:
+            if not missing and not amount and (has_estimates or not charges):
+                missing.append("请核实全部费用是否免费")
+            total = None if missing else amount
+            if missing:
+                reference = reference_summary([s.bill for s in sales], charges, missing)
+            balance = check_budget(self.query, risk, known, total, has_estimates)
         if risk.excluded:
             group = "excluded"
         elif missing or risk.pending:

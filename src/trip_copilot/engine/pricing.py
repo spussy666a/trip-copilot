@@ -32,6 +32,26 @@ class Bill:
     missing: list[str] = field(default_factory=list)
     reference_fen: int | None = None
     reference_detail: str = ""
+    known: int = 0
+    estimates: int = 0
+    has_estimates: bool = False
+
+    def add(self, label: str, amount: int, estimated: bool, source: str, detail: str):
+        if estimated:
+            self.has_estimates = True
+            self.estimates += amount
+        else:
+            self.known += amount
+        if amount <= MAX_FEN:
+            self.charges.append(
+                Charge(
+                    label=label,
+                    amount_fen=amount,
+                    estimated=estimated,
+                    source=source,
+                    detail=detail,
+                )
+            )
 
 
 def display_state(total: int | None, estimated: bool, reference: int | None) -> PriceDisplayState:
@@ -94,15 +114,7 @@ def coverage_error(query: TripQuery, item: Product) -> str | None:
 
 
 def _charge(bill: Bill, q: Quote, label: str, amount: int, detail: str, estimated: bool) -> None:
-    bill.charges.append(
-        Charge(
-            label=label,
-            amount_fen=amount,
-            estimated=estimated,
-            source=q.source,
-            detail=f"{detail} · {q.id} · {q.observed_at.isoformat()}",
-        )
-    )
+    bill.add(label, amount, estimated, q.source, f"{detail} · {q.id} · {q.observed_at.isoformat()}")
 
 
 def _base(query: TripQuery, item: Product, bill: Bill, label: str) -> None:
@@ -220,14 +232,12 @@ def price_transfer(query: TripQuery, transfer: Transfer) -> Bill:
     else:
         factor, unit = transfer.cars, "车"
     observed = transfer.observed_at.isoformat() if transfer.observed_at else "未提供采集时间"
-    return Bill(
-        charges=[
-            Charge(
-                label=label,
-                amount_fen=transfer.amount_fen * factor,
-                estimated=transfer.estimated,
-                source=transfer.source,
-                detail=f"{yuan(transfer.amount_fen)} 元 × {factor} {unit} · {observed}",
-            )
-        ]
+    bill = Bill()
+    bill.add(
+        label,
+        transfer.amount_fen * factor,
+        transfer.estimated,
+        transfer.source,
+        f"{yuan(transfer.amount_fen)} 元 × {factor} {unit} · {observed}",
     )
+    return bill
