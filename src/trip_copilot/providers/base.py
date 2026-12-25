@@ -12,7 +12,16 @@ import httpx
 from pydantic import AwareDatetime
 
 from ..cache import Cache, digest
-from ..models import CN, ProviderStatus, Quote, Record, StayOffer, TransportOffer, TripQuery
+from ..models import (
+    CN,
+    HourWindow,
+    ProviderStatus,
+    Quote,
+    Record,
+    StayOffer,
+    TransportOffer,
+    TripQuery,
+)
 from .mcp import Limited
 
 SEARCH_SECONDS = 8
@@ -84,6 +93,7 @@ class Page(Record):
     hotel_ids: list[int] = []
     skipped: int = 0
     reason: str = ""
+    upstream_window: HourWindow | None = None
     upstream_count: int | None = None
     possibly_truncated: bool = False
 
@@ -138,6 +148,7 @@ class Page(Record):
             reason=reason,
             observed_at=self.observed_at,
             missing_fields=sorted(missing),
+            upstream_window=self.upstream_window,
             upstream_count=self.upstream_count,
             possibly_truncated=self.possibly_truncated,
         )
@@ -170,14 +181,16 @@ class Runner:
                 raise Limited(until=datetime.fromtimestamp(retry, CN))
 
     async def _fetch(self, tool, args, deadline, status):
-        # Count every tools/call attempt, including a failed initialization or retry.
         for trial in range(2):
             if monotonic() >= deadline:
                 raise TimeoutError
             self._reserve()
-            status.calls += 1
             try:
                 async with asyncio.timeout(max(0, deadline - monotonic())):
+                    if status.attempts is not None:
+                        status.attempts += 1
+                        return await self.call(tool, args, status=status)
+                    status.calls += 1
                     return await self.call(tool, args)
             except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as exc:
                 if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (
@@ -190,7 +203,17 @@ class Runner:
                     raise
 
     async def request(
-        self, name, tool, args, parse, *, detail=False, hotel=False, context=None
+        self,
+        name,
+        tool,
+        args,
+        parse,
+        *,
+        detail=False,
+        hotel=False,
+        context=None,
+        track_launch=False,
+        upstream_window=None,
     ) -> Page | None:
         if self.allowed is not None and name.partition(".")[0] not in self.allowed:
             return None
@@ -215,10 +238,16 @@ class Runner:
             self.status[label] = ProviderStatus(status="disabled", reason=reason)
             return None
         if self.blocked:
-            self.status[label] = self.blocked.model_copy(update={"calls": 0})
+            self.status[label] = self.blocked.model_copy(
+                update={
+                    "calls": 0,
+                    "attempts": 0 if track_launch else None,
+                    "upstream_window": None,
+                }
+            )
             return None
         deadline = self.started + (TOTAL_SECONDS if detail else SEARCH_SECONDS)
-        status = ProviderStatus(status="error")
+        status = ProviderStatus(status="error", attempts=0 if track_launch else None)
         self.status[label] = status
         try:
             result = await self._fetch(tool, args, deadline, status)
@@ -226,10 +255,11 @@ class Runner:
             end = now + timedelta(minutes=10 if hotel else 5)
             if result.get("expiresAt"):
                 end = min(end, local(result["expiresAt"]))
-            page = Page(observed_at=now, expires_at=end)
+            page = Page(observed_at=now, expires_at=end, upstream_window=upstream_window)
             parse(page, result)
             final = page.status()
             final.calls = status.calls
+            final.attempts = status.attempts
             self.status[label] = final
             if final.status not in ("invalid", "expired"):
                 self.cache.queue(key, page.model_dump_json())
@@ -266,4 +296,6 @@ class Runner:
             status.reason = str(exc)
         except (httpx.HTTPError, RuntimeError):
             status.reason = "供应商查询失败"
+        if status.calls:
+            status.upstream_window = upstream_window
         return None

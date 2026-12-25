@@ -154,6 +154,7 @@ _PUBLIC = {
             "retry_at",
             "missing_fields",
             "calls",
+            "attempts",
             "upstream_window",
             "upstream_count",
             "possibly_truncated",

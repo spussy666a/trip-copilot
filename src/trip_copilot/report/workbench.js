@@ -186,16 +186,21 @@
         $("source-link").title = providers.map(([name,p]) => name + " · " + status[p.status]).join(" / ");
         $("source-time").textContent = "采集时间 · UTC+8";
         const times = [];
+        if (providers.some(([, p]) => p.attempts != null))
+            note($("provider-status"), "本轮飞猪查询共用一次 Node 版本预检。");
         for (const [name, p] of providers) {
             const row = div(null, "source");
             row.append(node("b", name), tag(status[p.status],
                 ["ok","cached"].includes(p.status) ? "" : "warn"));
-            row.append(div(join([p.reason, p.upstream_window && "渠道出发小时 " + p.upstream_window,
+            const count = p.attempts == null ? "调用 " + p.calls + " 次"
+                : "尝试 " + p.attempts + " 次，实际启动飞猪 CLI " + p.calls + " 次";
+            const windowLabel = p.calls ? "已下发出发小时 " : "缓存原请求出发小时 ";
+            row.append(div(join([p.reason, p.upstream_window && windowLabel + p.upstream_window,
                 p.upstream_count != null && "返回 " + p.upstream_count + " 条",
                 p.possibly_truncated && "渠道列表可能截断，仍按所选分钟筛选",
                 p.observed_at && date(p.observed_at, true),
                 p.retry_at && "可重试 " + date(p.retry_at, true),
-                p.missing_fields.length && "缺少 " + p.missing_fields.join("、"), "调用 " + p.calls + " 次"]), "hint"));
+                p.missing_fields.length && "缺少 " + p.missing_fields.join("、"), count]), "hint"));
             $("provider-status").append(row);
             if (p.observed_at) times.push(Date.parse(p.observed_at));
         }

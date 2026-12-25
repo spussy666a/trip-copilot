@@ -16,6 +16,7 @@ Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,96}$")]
 Name = Annotated[str, Field(min_length=1, max_length=160)]
 Direction = Literal["out", "back"]
 Mode = Literal["flight", "rail"]
+HourWindow = Annotated[str, Field(pattern=r"^[0-9]{2}-[0-9]{2}$")]
 PriceDisplayState = Literal["verified", "estimated", "reference_only", "unpriced"]
 Slot = Literal["out_start", "out_end", "back_start", "back_end"]
 
@@ -231,7 +232,8 @@ class ProviderStatus(Record):
     retry_at: AwareDatetime | None = None
     missing_fields: list[str] = []
     calls: int = Field(default=0, ge=0)
-    upstream_window: str | None = Field(default=None, pattern=r"^[0-9]{2}-[0-9]{2}$")
+    attempts: int | None = Field(default=None, ge=0)
+    upstream_window: HourWindow | None = None
     upstream_count: int | None = Field(default=None, ge=0)
     possibly_truncated: bool = False
 

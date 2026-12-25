@@ -2,11 +2,16 @@
 
 import asyncio
 import json
+import os
+import shutil
 import subprocess
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
+from trip_copilot.models import Snapshot, TripQuery
+from trip_copilot.providers import collect, fliggy
 from trip_copilot.providers.fliggy import CLI, check_node_runtime
 from trip_copilot.providers.mcp import Client, Limited
 
@@ -104,23 +109,59 @@ async def test_transport_error(status, error):
             await Client(http, "rollinggo", "sample").call("searchHotels", {})
 
 
+class Process:
+    def __init__(self, stdout=b'{"status":0,"data":{"itemList":[]}}', stderr=b"", code=0):
+        self.returncode = code
+        self.stdout = asyncio.StreamReader()
+        self.stderr = asyncio.StreamReader()
+        for stream, data in ((self.stdout, stdout), (self.stderr, stderr)):
+            stream.feed_data(data)
+            stream.feed_eof()
+
+    async def wait(self):
+        return self.returncode
+
+
 async def test_node_argv(monkeypatch):
-    cmds = []
+    cmds, probes = [], []
+    safe = {
+        key: "test-only"
+        for key in (
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "TMP",
+            "TEMP",
+            "SYSTEMROOT",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "LANG",
+        )
+    }
+    fake = dict.fromkeys(
+        [
+            "TUNIU_ACCESS_TOKEN",
+            "ROLLINGGO_API_KEY",
+            "TRIP_AMAP_KEY",
+            "FLYAI_API_KEY",
+            "NODE_OPTIONS",
+            "OTHER_SENTINEL",
+        ],
+        "sample-only",
+    )
+    monkeypatch.setattr(os, "environ", safe | fake)
 
-    class Process:
-        returncode = 0
-
-        async def communicate(self):
-            return b'{"status":0,"data":{"itemList":[]}}', None
+    def probe(args, **kwargs):
+        probes.append(args)
+        assert kwargs["env"] == safe and "shell" not in kwargs
+        return subprocess.CompletedProcess(args, 0, b"v22.24.0")
 
     async def launch(*args, **kwargs):
         cmds.append(args)
-        assert "shell" not in kwargs and "TUNIU_ACCESS_TOKEN" not in kwargs["env"]
+        assert "shell" not in kwargs and kwargs["env"] == safe
         return Process()
 
-    monkeypatch.setattr(
-        "trip_copilot.providers.fliggy.check_node_runtime", lambda node: "Node v22.24.0"
-    )
+    monkeypatch.setattr(subprocess, "run", probe)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     client = CLI("node", "flyai-bundle.cjs")
     await client.call(
@@ -160,7 +201,7 @@ async def test_node_argv(monkeypatch):
     ]:
         with pytest.raises(ValueError):
             await client.call(tool, args)
-    assert len(cmds) == 1
+    assert len(cmds) == 1 and probes == [["node", "-v"]]
 
 
 @pytest.mark.parametrize("version", ["v24.19.0", "v22.24.0", "bad"])
@@ -185,16 +226,12 @@ def test_runtime_preflight(monkeypatch, version):
 async def test_flyai_errors_never_accept_crashed_stdout(
     monkeypatch, exit_code, diagnostic, expected
 ):
-    class Process:
-        returncode = exit_code
-
-        async def communicate(self):
-            result = {"status": 0 if exit_code else 400, "data": {"itemList": [{"price": 1}]}}
-            return json.dumps(result).encode(), diagnostic + b" token=PRIVATE " * 300
-
     async def launch(*args, **kwargs):
         assert kwargs["stderr"] == asyncio.subprocess.PIPE
-        return Process()
+        result = {"status": 0 if exit_code else 400, "data": {"itemList": [{"price": 1}]}}
+        return Process(
+            json.dumps(result).encode(), diagnostic + b" token=PRIVATE " * 300, exit_code
+        )
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     monkeypatch.setattr(
@@ -206,3 +243,126 @@ async def test_flyai_errors_never_accept_crashed_stdout(
     assert expected in message and "PRIVATE" not in message and len(message) <= 240
     if exit_code:
         assert str(exit_code) in message and diagnostic.decode() in message and "v24" in message
+
+
+@pytest.mark.parametrize("version", ["22.24.0", "24.19.0"])
+@pytest.mark.parametrize("code", [3221226505, -1073740791])
+@pytest.mark.parametrize("clue", [b"", b"UV_HANDLE_CLOSING"])
+def test_crash_diagnosis_needs_evidence(version, code, clue, monkeypatch):
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess([], 0, f"v{version}".encode()),
+    )
+    error = str(fliggy._exit_error(check_node_runtime("node"), code, clue))
+    assert version in error and str(code) in error
+    assert ("UV_HANDLE_CLOSING" in error) == bool(clue)
+    if not clue:
+        assert "异常退出" in error and "不兼容" not in error
+    if version.startswith("22."):
+        assert "切换" not in error and "建议使用 Node 22" not in error
+
+
+@pytest.mark.parametrize("case", ["timeout", "exit", "malformed", "launch", "ok"])
+async def test_preflight_once_and_actual_launch_count(tmp_path, monkeypatch, case):
+    probes, starts = [], []
+
+    def probe(args, **kwargs):
+        probes.append(args)
+        if case == "timeout":
+            raise subprocess.TimeoutExpired(args, 2)
+        return subprocess.CompletedProcess(
+            args, 17 if case == "exit" else 0, b"bad" if case == "malformed" else b"v22.24.0"
+        )
+
+    async def launch(*args, **kwargs):
+        if case == "launch":
+            raise OSError("synthetic")
+        starts.append(args)
+        return Process()
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(fliggy, "installed", lambda: CLI("node", "local.cjs"))
+    q = TripQuery(
+        origin="上海",
+        destination="成都",
+        depart="2027-01-08",
+        return_date="2027-01-10",
+        out_window="18:30-20:00",
+        back_window="19:30-22:00",
+    )
+    sample = Snapshot(query=q)
+    report = await collect(sample, enabled={"fliggy"}, offline=False, cache_dir=tmp_path)
+    assert probes == [["node", "-v"]] and len(report.provider_status) == 5
+    assert len(starts) == (5 if case == "ok" else 0)
+    assert sum(s.attempts for s in report.provider_status.values()) == (
+        1 if case == "launch" else 5
+    )
+    for label, status in report.provider_status.items():
+        assert status.calls == int(case == "ok")
+        assert status.attempts in (0, 1)
+        if case != "ok":
+            assert status.status == "error" and status.upstream_window is None
+            if case != "launch":
+                assert "预检" in status.reason
+        elif label != "fliggy.hotel":
+            assert status.upstream_window == ("18-20" if label.endswith("out") else "19-22")
+    if case == "ok":
+        cached = await collect(sample, enabled={"fliggy"}, offline=True, cache_dir=tmp_path)
+        assert len(probes) == 1 and len(starts) == 5
+        for key, status in cached.provider_status.items():
+            assert status.calls == 0 and not status.attempts
+            assert status.upstream_window == report.provider_status[key].upstream_window
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+async def test_stderr_limit_drains_both_streams_without_parsing_failure(monkeypatch, offset):
+    marker = b"UV_HANDLE_CLOSING"
+    data = b" " * (4096 - len(marker) + offset) + marker + b" ECONNRESET " * 50000
+    proc = Process(b'{"status":0}' + b" " * 500000, data, 3)
+    captured = Mock(wraps=fliggy._exit_error)
+    loads = Mock(wraps=json.loads)
+
+    async def launch(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(fliggy, "_exit_error", captured)
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(fliggy, "json", Mock(loads=loads))
+    with pytest.raises(RuntimeError) as exc:
+        await CLI("node", "local.cjs").call("search-flight", {})
+    loads.assert_not_called()
+    assert captured.call_args.args[2] == data[:4096]
+    assert proc.stdout.at_eof() and proc.stderr.at_eof()
+    assert ("UV_HANDLE_CLOSING" in str(exc.value)) == (offset == 0)
+    assert "ECONNRESET" not in str(exc.value)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Needs local Node for pipe backpressure")
+async def test_real_pipes_and_timeout_reap(monkeypatch, tmp_path):
+    launch = asyncio.create_subprocess_exec
+    processes = []
+
+    async def record(*args, **kwargs):
+        proc = await launch(*args, **kwargs)
+        processes.append(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record)
+    entry = tmp_path / "local.cjs"
+    entry.write_text(
+        """process.stderr.write("x".repeat(1048576));
+process.stdout.write(JSON.stringify({status:0,data:"x".repeat(1048576)}));
+if (process.argv[2] === "search-train") setInterval(()=>{},1000);
+""",
+        encoding="utf8",
+    )
+    cli = CLI(shutil.which("node"), entry)
+    result = await asyncio.wait_for(cli.call("search-flight", {}), timeout=8)
+    assert len(result["data"]) == 1048576
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(cli.call("search-train", {}), timeout=0.8)
+    assert len(processes) == 2 and processes[-1].returncode is not None
+    assert processes[-1].stdout.at_eof() and processes[-1].stderr.at_eof()

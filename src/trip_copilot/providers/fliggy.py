@@ -9,10 +9,11 @@ import subprocess
 from pathlib import Path
 
 from ..config import FLIGGY_VERIFIED_NODE_MAJOR
-from ..models import StayOffer, TransportOffer
+from ..models import ProviderStatus, StayOffer, TransportOffer
 from .base import Page, QueryFailure, Runner, count, currency, local, matches, route, rows
 from .mcp import check_error
 
+STDERR_LIMIT = 4096
 TRAVEL_FLAGS = {
     "origin",
     "destination",
@@ -49,13 +50,18 @@ def check_node_runtime(node: str) -> str | None:
             [node, "-v"],
             env=_environment(),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             timeout=2,
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    except subprocess.TimeoutExpired:
+        raise QueryFailure("本机 Node 版本预检超时，请检查 node -v") from None
+    except OSError:
+        raise QueryFailure("本机 Node 版本预检无法启动，请检查 node -v") from None
+    if result.returncode:
+        raise QueryFailure(f"本机 Node 版本预检失败，node -v 退出码 {result.returncode}")
     version = result.stdout.strip()
-    if result.returncode or not re.fullmatch(rb"v[0-9]{1,3}\.[0-9]{1,4}\.[0-9]{1,4}", version):
+    if not re.fullmatch(rb"v[0-9]{1,3}\.[0-9]{1,4}\.[0-9]{1,4}", version):
         return None
     label = "Node " + version.decode()
     if int(version[1:].split(b".")[0]) != FLIGGY_VERIFIED_NODE_MAJOR:
@@ -68,17 +74,17 @@ def _exit_error(runtime: str, code: int, stderr: bytes) -> QueryFailure:
         rb"\b(?:UV_HANDLE_CLOSING|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ECONNRESET|"
         rb"ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|"
         rb"ERR_TLS_CERT_ALTNAME_INVALID|ERR_INVALID_ARG_TYPE|ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING)\b",
-        stderr[:4096],
+        stderr[:STDERR_LIMIT],
     )
     detail = " ".join(m.decode() for m in dict.fromkeys(markers))[:80]
-    if b"UV_HANDLE_CLOSING" in markers or code in (3221226505, -1073740791):
-        cause = f"本机运行环境不兼容，请用 node -v 检查并切换到 Node {FLIGGY_VERIFIED_NODE_MAJOR}"
+    if b"UV_HANDLE_CLOSING" in markers:
+        cause = "本机 Node 运行异常，请核对飞猪 CLI 兼容性"
     elif "MODULE_NOT_FOUND" in detail:
         cause = "本机缺少飞猪 CLI 依赖"
     elif any(x in detail for x in ("ECONN", "ENOTFOUND", "ETIMEDOUT", "EAI_AGAIN")):
         cause = "连接飞猪失败，请检查网络"
     else:
-        cause = "飞猪 CLI 执行失败"
+        cause = "飞猪 CLI 异常退出"
     return QueryFailure(f"{cause} · {runtime} · 退出码 {code} · {detail or '无公开错误码'}")
 
 
@@ -105,16 +111,29 @@ def installed():
     return CLI(node, path)
 
 
+async def _read_stderr(stream: asyncio.StreamReader) -> bytes:
+    prefix = bytearray()
+    while chunk := await stream.read(STDERR_LIMIT):
+        if len(prefix) < STDERR_LIMIT:
+            prefix.extend(chunk[: STDERR_LIMIT - len(prefix)])
+    return bytes(prefix)
+
+
 class CLI:
     def __init__(self, node, entry):
         self.command = (node, str(entry))
-        self.runtime = check_node_runtime(node)
+        self.preflight_error = "本机 Node 版本预检未识别版本号，请检查 node -v"
+        try:
+            self.runtime = check_node_runtime(node)
+        except QueryFailure as exc:
+            self.runtime = None
+            self.preflight_error = str(exc)
 
-    async def call(self, tool: str, args: dict):
+    async def call(self, tool: str, args: dict, *, status: ProviderStatus | None = None):
         if tool not in FLAGS or args.keys() - FLAGS[tool]:
             raise ValueError("未允许的飞猪命令")
         if not self.runtime:
-            raise QueryFailure("本机 Node 版本检查失败，请运行 node -v 并使用 Node 22")
+            raise QueryFailure(self.preflight_error)
         argv = []
         for k, v in args.items():
             if k.startswith("dep-hour-") and not re.fullmatch(r"(?:[01]?[0-9]|2[0-3])", v):
@@ -131,14 +150,21 @@ class CLI:
             stderr=asyncio.subprocess.PIPE,
             env=_environment(),
         )
+        if status is not None:
+            status.calls += 1
+        drained = asyncio.gather(proc.stdout.read(), _read_stderr(proc.stderr), proc.wait())
         try:
-            data, stderr = await proc.communicate()
-        finally:
+            data, stderr, code = await asyncio.shield(drained)
+        except asyncio.CancelledError:
             if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-        if proc.returncode:
-            raise _exit_error(self.runtime, proc.returncode, stderr or b"")
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await drained
+            raise
+        if code:
+            raise _exit_error(self.runtime, code, stderr)
         result = json.loads(data)
         if result["status"] != 0:
             try:
@@ -244,13 +270,12 @@ def parse_hotels(page: Page, data, q):
 async def collect(run: Runner):
     q = run.query
     requests = []
-    windows = {}
+    track_launch = isinstance(run.call, CLI)
     for mode in dict.fromkeys(q.modes):
         tool = "search-flight" if mode == "flight" else "search-train"
         for direction in ("out", "back"):
             origin, dest, date, window = route(q, direction)
             start, end = window[:2], window[6:8]
-            windows[f"fliggy.{mode}.{direction}"] = f"{start}-{end}"
             args = {
                 "origin": origin,
                 "destination": dest,
@@ -265,6 +290,8 @@ async def collect(run: Runner):
                     tool,
                     args,
                     lambda p, d, m=mode, leg=direction: parse_travel(p, d, q, m, leg),
+                    track_launch=track_launch,
+                    upstream_window=f"{start}-{end}",
                 )
             )
     args = {
@@ -275,12 +302,17 @@ async def collect(run: Runner):
     if q.hotel_area:
         args["poi-name"] = q.hotel_area
     requests.append(
-        run.request("hotel", "search-hotel", args, lambda p, d: parse_hotels(p, d, q), hotel=True)
+        run.request(
+            "hotel",
+            "search-hotel",
+            args,
+            lambda p, d: parse_hotels(p, d, q),
+            hotel=True,
+            track_launch=track_launch,
+        )
     )
     await asyncio.gather(*requests)
-    for label, status in run.status.items():
-        if status.calls or status.upstream_count is not None:
-            status.upstream_window = windows.get(label)
+    for status in run.status.values():
         if (
             status.calls
             and isinstance(run.call, CLI)
