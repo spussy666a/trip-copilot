@@ -369,6 +369,206 @@ def test_room_limit_keeps_one_way_or_conflict_diagnostics(case):
         assert ("h10" in {c.stay_id for c in pending}) == (case == "expired")
 
 
+def available_rooms(side="back", verified=False, live=False):
+    sample = roundtrip_rooms(side, verified=verified)
+    for room in sample.stays:
+        room.hold_until = sample.stays[-1].hold_until
+    if live:
+        sample.demo = False
+        for item in sample.transports + sample.bundles + sample.stays:
+            item.quote.observed_at = NOW
+    return sample
+
+
+def only_recommendation(report, identifier, verified=False, balance=48000):
+    assert report.recommended_ids == [identifier]
+    (trip,) = [c for c in report.combinations if c.group in ("complete", "estimated")]
+    assert trip.id == report.selected_id == identifier
+    assert trip.group == ("complete" if verified else "estimated")
+    assert (trip.total_fen, trip.balance_fen) == (352000, balance)
+    assert not trip.expires_at or trip.expires_at > NOW
+
+
+@pytest.mark.parametrize("side", ["back", "none", "independent", "mixed"])
+@pytest.mark.parametrize("verified,live", [(False, False), (True, True)])
+@pytest.mark.parametrize("variant", ["original", "reverse", "ten"])
+def test_tier_room_with_complete_transfer(side, verified, live, variant):
+    sample = available_rooms("both" if side in ("independent", "mixed") else side, verified, live)
+    if side == "independent":
+        sample.bundles.clear()
+    if side == "mixed":
+        sample.transports[0].quote.available = None
+    sample.transfers[1].stay_id = "h10"
+    if variant == "reverse":
+        sample.stays.reverse()
+    elif variant == "ten":
+        sample.stays.pop(-2)
+    report = build_report(sample, NOW)
+    only_recommendation(report, "out1|back1|h10|" + ("rt" if sample.bundles else ""), verified)
+    assert len({c.stay_id for c in report.combinations}) == 10
+    assert all(c.group == "pending" for c in report.combinations if c.stay_id != "h10")
+
+
+def alternate_tickets(sample, count, early=False, lead=True):
+    other = sample.transports[0].model_copy(deep=True)
+    other.quote.id = "out2"
+    other.separate = False
+    if early:
+        other.arrive_at = datetime(2027, 1, 8, 20, 30, tzinfo=CN)
+    else:
+        other.destination = "成都天府"
+    sample.transports.append(other)
+    for i in range(count):
+        ticket = sample.bundles[0].model_copy(deep=True)
+        ticket.out_id = "out2"
+        if lead:
+            ticket.quote.id = f"rt{i + 2}"
+            ticket.quote.basis = "lead"
+            ticket.quote.amount_fen = None
+        else:
+            ticket.quote.id = f"cheap{i:02}"
+            ticket.quote.amount_fen = 205000
+        sample.bundles.append(ticket)
+
+
+@pytest.mark.parametrize("status", ["lead", "expired", "sold"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_tier_early_lead_cannot_displace_recommendable_ticket(reverse, status):
+    sample = roundtrip_rooms(verified=reverse)
+    alternate_tickets(sample, 1, early=True)
+    if status == "expired":
+        sample.bundles[-1].quote.expires_at = NOW
+    elif status == "sold":
+        sample.bundles[-1].quote.available = 0
+    if reverse:
+        sample.bundles.reverse()
+    report = build_report(sample, NOW)
+    only_recommendation(report, "out1|back1|h10|rt", reverse)
+    others = [c for c in report.combinations if c.bundle_id == "rt2"]
+    assert len(others) == 10
+    assert all(c.hotel_at == datetime(2027, 1, 8, 21, 40, tzinfo=CN) for c in others)
+    assert all(c.group == ("excluded" if status == "sold" else "pending") for c in others)
+
+
+@pytest.mark.parametrize("count", [1, 30])
+@pytest.mark.parametrize("variant", ["original", "reverse", "ten"])
+def test_tier_hard_budget_preserves_only_priced_roundtrip(count, variant):
+    sample = available_rooms(verified=True, live=True)
+    sample.query.hard_budget = True
+    sample.query.budget_fen = 352000
+    if variant == "ten":
+        sample.stays.pop(-2)
+    end = sample.transfers.pop(1)
+    for room in sample.stays:
+        cost = 3000 if room.quote.id == "h10" else 24000
+        transfer = end.model_copy(update={"stay_id": room.quote.id, "amount_fen": cost})
+        sample.transfers.append(transfer)
+    alternate_tickets(sample, count)
+    if variant == "reverse":
+        sample.stays.reverse()
+        sample.bundles.reverse()
+    report = build_report(sample, NOW)
+    only_recommendation(report, "out1|back1|h10|rt", verified=True, balance=0)
+    assert len({c.bundle_id for c in report.combinations if c.bundle_id}) == min(20, count + 1)
+    assert sum(c.group == "excluded" and c.bundle_id == "rt" for c in report.combinations) == 9
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_tier_ticket_overflow_with_priced_but_incomplete_alternatives(reverse):
+    sample = available_rooms("none", verified=True, live=True)
+    sample.transfers[1].transport_id = "out1"
+    sample.transfers[1].stay_id = "h10"
+    alternate_tickets(sample, 30, lead=False)
+    if reverse:
+        sample.bundles.reverse()
+    report = build_report(sample, NOW)
+    only_recommendation(report, "out1|back1|h10|rt", verified=True)
+    assert len(report.combinations) == 200
+
+
+@pytest.mark.parametrize("direction", ["out", "back", "both", "cross"])
+def test_tier_direction_overflow_preserves_compatible_peers(direction):
+    sample = available_rooms("both")
+    sample.bundles.clear()
+    sample.stays = sample.stays[::10] if direction == "cross" else sample.stays[-1:]
+    for item in list(sample.transports):
+        leg = item.direction
+        if direction not in (leg, "both", "cross"):
+            continue
+        sample.transports.remove(item)
+        access = next(t for t in sample.transfers if t.slot == leg + "_end")
+        sample.transfers.remove(access)
+        for i in range(21):
+            flight = item.model_copy(deep=True)
+            flight.quote.id = f"{leg}{i:02}"
+            if i < 20:
+                flight.quote.amount_fen -= 1000
+            sample.transports.append(flight)
+            if i == 20 or direction == "cross":
+                route = {"transport_id": flight.quote.id, "stay_id": "h10" if i == 20 else "h00"}
+                sample.transfers.append(access.model_copy(update=route))
+    report = build_report(sample, NOW)
+    out = "out1" if direction == "back" else "out20"
+    back = "back1" if direction == "out" else "back20"
+    if direction == "cross":
+        assert report.recommended_ids == ["out20|back20|h10|"]
+        trip = report.combinations[0]
+        assert (trip.group, trip.total_fen, trip.balance_fen) == ("estimated", 352000, 48000)
+        assert {c.stay_id for c in report.combinations if c.group == "estimated"} == {"h00", "h10"}
+    else:
+        only_recommendation(report, f"{out}|{back}|h10|")
+
+
+@pytest.mark.parametrize("case", ["pending", "expired", "excluded"])
+def test_tier_unavailable_roundtrip_retains_diagnostics(case):
+    sample = available_rooms("none")
+    if case == "pending":
+        sample.transfers.pop(1)
+    if case == "expired":
+        sample.bundles[0].quote.expires_at = NOW
+    if case == "excluded":
+        sample.bundles[0].quote.available = 0
+    report = build_report(sample, NOW)
+    assert not report.recommended_ids
+    if case == "excluded":
+        assert all(c.excluded for c in report.combinations)
+        assert any("已售罄" in issue for issue in report.issues)
+    else:
+        assert len(report.combinations) == 10
+        assert all(c.group == "pending" and not c.frontier for c in report.combinations)
+        for trip in report.combinations:
+            assert trip.expires_at == NOW if case == "expired" else trip.missing
+
+
+def test_tier_redundant_partner_does_not_replace_cheaper_complete_tickets():
+    sample = available_rooms("none", verified=True)
+    sample.stays = sample.stays[-1:]
+    alternate_tickets(sample, 20, lead=False)
+    for reverse in (False, True):
+        if reverse:
+            sample.bundles.reverse()
+        report = build_report(sample, NOW)
+        assert {c.bundle_id for c in report.combinations} == {f"cheap{i:02}" for i in range(20)}
+        assert report.recommended_ids == ["out2|back1|h10|cheap00"]
+
+
+def test_tier_pending_routes_do_not_expand_the_full_product(monkeypatch):
+    sample = many_offers(30, 30)
+    sample.transfers.pop(1)
+    calls = 0
+    original = _Builder._probe
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(_Builder, "_probe", counted)
+    report = build_report(sample, NOW)
+    assert not report.recommended_ids and len(report.combinations) == 4000
+    assert calls <= 90
+
+
 @pytest.mark.parametrize("case", ["expired", "budget", "last", "unknown"])
 def test_trial_work_is_bounded_without_losing_the_only_match(case, monkeypatch):
     sample = many_offers(30, 30)

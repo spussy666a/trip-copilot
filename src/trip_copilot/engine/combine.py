@@ -66,6 +66,14 @@ class Route:
     bill: Bill
 
 
+def _tier(match: Combination | str, now: datetime) -> int:
+    if isinstance(match, str) or match.excluded:
+        return 3
+    if expired(match.expires_at, now) or not (match.out_id and match.back_id):
+        return 2
+    return 0 if match.group in ("complete", "estimated") else 1
+
+
 def _limit(
     sales: list[Sale],
     limit: int,
@@ -74,10 +82,19 @@ def _limit(
     witness: Callable[[Sale], Combination | str],
     paired: set[str],
     now: datetime,
+    protect: Callable[[list[Sale]], set[str]] | None = None,
+    preserve: list[Combination] | None = None,
 ) -> list[Sale]:
     if len(sales) <= limit:
+        if preserve is not None:
+            for sale in sales:
+                if not sale.risk.excluded:
+                    match = witness(sale)
+                    if _tier(match, now) == 0:
+                        preserve.append(match)
         return sales
     strata = defaultdict(list)
+    matches = {}
     rejected = Counter()
     for sale in sales:
         match = sale.risk.excluded[0] if sale.risk.excluded else witness(sale)
@@ -87,8 +104,10 @@ def _limit(
         stale = expired(sale.risk.expires_at, now)
         history_only = expired(match.expires_at, now)
         quality = 2 if sale.price is None else int(sale.risk.pending or bool(sale.bill.missing))
-        one_way = not history_only and (match.out_id is None or match.back_id is None)
-        priority = (history_only, stale, one_way, quality)
+        tier = _tier(match, now)
+        if tier == 0 and preserve is not None:
+            matches[sale.item.quote.id] = match
+        priority = (tier, history_only, stale, quality)
         strata[priority, getattr(sale.item, "mode", "")].append(sale)
 
     selected = {}
@@ -113,13 +132,20 @@ def _limit(
             for sale in batch:
                 if sale is not None:
                     selected[sale.item.quote.id] = sale
-    retained = list(selected.values())[:limit]
+    ids = list(selected)
+    if protect and len(ids) > limit:
+        required = protect([selected[key] for key in ids[:limit]])
+        if required:
+            ids.sort(key=lambda key: key not in required)
+    retained = [selected[key] for key in ids[:limit]]
+    if preserve is not None:
+        preserve.extend(matches[key] for key in ids[:limit] if key in matches)
     removed = rejected.total()
     detail = "、".join(f"{cause} {n} 条" for cause, n in rejected.most_common(3))
     issues.append(
         f"{name}共 {len(sales)} 条，硬约束过滤 {removed} 条"
         + (f"（{detail}）" if detail else "")
-        + f"，按有效期、方式、价格、到达时间和往返站点分层保留 {len(retained)} 条，"
+        + f"，按可推荐性、有效期、方式、价格、到达时间和往返站点分层保留 {len(retained)} 条，"
         f"超出上限截断 {len(selected) - len(retained)} 条"
     )
     if not selected:
@@ -381,55 +407,109 @@ class _Builder:
 
     def _witness(self, outgoing=(), returning=(), rooms=(), bundles=()) -> Combination | str:
         groups = outgoing, returning, rooms, bundles
-        if not self.snapshot.demo and (outgoing or returning):
+        first = None
+        if not self.snapshot.demo:
             first = tuple(choices[0] if choices else None for choices in groups)
             if all(
-                not s.risk.excluded and not expired(s.risk.expires_at, self.now)
-                for s in first
+                not s.risk.excluded
+                and not expired(s.risk.expires_at, self.now)
+                and (len(pool) == 1 or not (s.risk.pending or s.bill.missing))
+                for pool, s in zip(groups, first, strict=True)
                 if s
             ):
-                match = self._trial(*first)
-                if isinstance(match, Combination) and not expired(match.expires_at, self.now):
-                    return match
+                initial = self._trial(*first)
+                if isinstance(initial, Combination) and not expired(initial.expires_at, self.now):
+                    if _tier(initial, self.now) == 0 or any(
+                        s and (s.risk.pending or s.bill.missing) for s in first
+                    ):
+                        return initial
+            else:
+                first = None
 
         pools = []
         for choices in groups:
             if not choices:
-                pools.append([(False, [None])])
+                pools.append([(0, [None])])
                 continue
-            live, history = [], []
+            buckets = defaultdict(list)
             for sale in choices:
-                if not sale.risk.excluded:
-                    pool = history if self._historical(sale, rooms) else live
-                    pool.append(sale)
-            if not live and not history:
+                if sale.risk.excluded:
+                    continue
+                if self._historical(sale, rooms):
+                    level = 3
+                elif sale.risk.pending or sale.bill.missing:
+                    level = 2 if sale.price is None else 1
+                else:
+                    level = 0
+                buckets[level].append(sale)
+            if not buckets:
                 return choices[0].risk.excluded[0]
-            pools.append(
-                [(stale, pool) for stale, pool in ((False, live), (True, history)) if pool]
-            )
+            pools.append(sorted(buckets.items()))
+
+        def level_of(layer):
+            return max(level for level, _ in layer)
 
         fallback = None
         reason = "已知费用超过预算硬上限"
-        for layer in product(*pools):
-            stale, groups = zip(*layer, strict=True)
-            historical = any(stale)
-            if historical and fallback:
+        complete = bool(bundles or (outgoing and returning and rooms))
+        for layer in sorted(product(*pools), key=level_of):
+            level = level_of(layer)
+            if level == 3 and fallback:
                 return fallback
+            groups = [pool for _, pool in layer]
             if self.query.hard_budget:
                 floor = sum(min(s.bill.known for s in pool) for pool in groups if pool[0])
                 if floor > self.query.budget_fen:
                     continue
-            for out, back, room, ticket in product(*groups):
-                match = self._trial(out, back, room, ticket)
+            trials = product(*groups)
+            for args in trials:
+                if first and all(x is y for x, y in zip(args, first, strict=True)):
+                    match = initial
+                    first = None
+                else:
+                    match = self._trial(*args)
                 if match is None:
                     continue
                 if isinstance(match, str):
                     reason = match
-                elif historical or not expired(match.expires_at, self.now):
+                elif level == 3:
+                    return match
+                elif expired(match.expires_at, self.now):
+                    fallback = match
+                elif level or not complete or _tier(match, self.now) == 0:
                     return match
                 else:
-                    fallback = match
+                    return self._upgrade(match, trials, *groups)
         return fallback or reason
+
+    def _upgrade(self, pending, trials, outgoing, returning, rooms, bundles):
+        """Once pending is available, skip entire rows with unusable connections."""
+        def usable(ticket, stay, included=()):
+            route = self._route(ticket, stay, included)
+            risk = route.journey.risk
+            return not (risk.excluded or risk.pending or route.bill.missing)
+
+        if bundles[0]:
+            for _, _, room, sale in trials:
+                ticket = sale.item
+                stay = ticket.stay_id or (room and room.item.quote.id)
+                included = tuple(ticket.includes_transfers)
+                if usable(ticket.out_id, stay, included) and usable(ticket.back_id, stay, included):
+                    match = self._trial(None, None, room, sale)
+                    if match and _tier(match, self.now) == 0:
+                        return match
+        else:
+            for room in rooms:
+                stay = room.item.quote.id
+                outs = [s for s in outgoing if usable(s.item.quote.id, stay)]
+                if not outs:
+                    continue
+                backs = [s for s in returning if usable(s.item.quote.id, stay)]
+                for out, back in product(outs, backs):
+                    match = self._trial(out, back, room, None)
+                    if match and _tier(match, self.now) == 0:
+                        return match
+        return pending
 
     def _separate(self, outgoing, returning, rooms) -> Iterator[Combination]:
         for out, back, room in product(outgoing or [None], returning or [None], rooms or [None]):
@@ -451,7 +531,7 @@ class _Builder:
                     [sale, room] if room else [sale], b.out_id, b.back_id, stay_id, b
                 )
 
-    def _limit_direction(self, group, peers, rooms, direction):
+    def _limit_direction(self, group, peers, rooms, direction, protect, preserve=None):
         paired = set()
 
         def witness(sale):
@@ -467,7 +547,10 @@ class _Builder:
                     paired.add(t.quote.id)
             return match
 
-        return _limit(group, 20, DIRECTION[direction], self.issues, witness, paired, self.now)
+        return _limit(
+            group, 20, DIRECTION[direction], self.issues, witness, paired, self.now,
+            protect=protect, preserve=preserve,
+        )
 
     def generate(self) -> list[Combination]:
         independent = [self._sale(t) for t in self.snapshot.transports if t.separate]
@@ -479,28 +562,81 @@ class _Builder:
         packages = [s for s in bundles if s.item.stay_id]
 
         def room_trials(room):
-            if tickets and not (outgoing or returning):
-                return self._witness(rooms=[room], bundles=tickets)
-            separate = self._witness(outgoing, returning, [room])
             if not tickets:
-                return separate
-            current = isinstance(separate, Combination) and not expired(separate.expires_at, self.now)
-            if current and outgoing and returning:
-                return separate
-            bundled = self._witness(rooms=[room], bundles=tickets)
-            if isinstance(bundled, Combination) and (
-                not current or not expired(bundled.expires_at, self.now)
-            ):
-                return bundled
-            return separate
+                return self._witness(outgoing, returning, [room])
+            if not (outgoing and returning):
+                bundled = self._witness(rooms=[room], bundles=tickets)
+                if _tier(bundled, self.now) < 2 or not (outgoing or returning):
+                    return bundled
+                separate = self._witness(outgoing, returning, [room])
+            else:
+                separate = self._witness(outgoing, returning, [room])
+                if _tier(separate, self.now) == 0:
+                    return separate
+                bundled = self._witness(rooms=[room], bundles=tickets)
+            return min(
+                (separate, bundled),
+                key=lambda c: (
+                    _tier(c, self.now),
+                    isinstance(c, Combination) and expired(c.expires_at, self.now),
+                ),
+            )
 
         def bundle_trials(sale):
             return self._witness(rooms=[] if sale.item.stay_id else rooms, bundles=[sale])
 
-        rooms = _limit(rooms, 10, "住宿", self.issues, room_trials, set(), self.now)
-        outgoing = self._limit_direction(outgoing, returning, rooms, "out")
-        returning = self._limit_direction(returning, outgoing, rooms, "back")
-        tickets = _limit(tickets, 20, "联票", self.issues, bundle_trials, set(), self.now)
+        def protect(matches, field):
+            if not matches:
+                return None
+
+            def partners(shortlist):
+                kept = {s.item.quote.id for s in shortlist}
+                if all(getattr(c, field) in kept for c in matches):
+                    return set()
+                # Try equivalent partners before reserving a slot for a displaced witness.
+                sales = {s.item.quote.id: s for s in outgoing + returning + rooms}
+                needed = {}
+                for i, c in enumerate(matches):
+                    key = getattr(c, field)
+                    if key not in kept:
+                        for sale in shortlist:
+                            if sale.risk.pending or sale.bill.missing:
+                                continue
+                            room = sales[c.stay_id]
+                            if field == "bundle_id":
+                                alt = self._trial(None, None, room, sale)
+                            elif field == "out_id":
+                                alt = self._trial(sale, sales[c.back_id], room, None)
+                            else:
+                                alt = self._trial(sales[c.out_id], sale, room, None)
+                            if alt and _tier(alt, self.now) == 0:
+                                matches[i] = alt
+                                key = getattr(alt, field)
+                                break
+                    needed[key] = None
+                return set(list(needed)[: len(shortlist)])
+
+            return partners
+
+        room_matches = [] if max(len(outgoing), len(returning), len(tickets)) > 20 else None
+        rooms = _limit(
+            rooms, 10, "住宿", self.issues, room_trials, set(), self.now, preserve=room_matches
+        )
+        paired = [c for c in room_matches or () if not c.bundle_id]
+        out_matches = [] if len(returning) > 20 else None
+        outgoing = self._limit_direction(
+            outgoing, returning, rooms, "out", protect(paired, "out_id"), out_matches
+        )
+        covered = {c.out_id for c in paired}
+        paired.extend(c for c in out_matches or () if c.out_id not in covered)
+        returning = self._limit_direction(
+            returning, outgoing, rooms, "back", protect(paired, "back_id")
+        )
+        bundled = [c for c in room_matches or () if c.bundle_id]
+        tickets = _limit(
+            tickets, 20, "联票", self.issues, bundle_trials, set(), self.now,
+            protect(bundled, "bundle_id"),
+        )
         packages = _limit(packages, 20, "套餐", self.issues, bundle_trials, set(), self.now)
         results = []
         if outgoing or returning or (rooms and not tickets):
