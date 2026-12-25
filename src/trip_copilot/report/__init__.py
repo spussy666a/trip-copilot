@@ -170,6 +170,9 @@ _PUBLIC = {
     "recommended_ids": True,
 }
 # Scrub accidental credentials and raw URLs in free-form diagnostics as well.
+# Every match needs a URL/path separator, an assignment, a coordinate comma
+# or a bearer header. Avoid scanning every word for embedded credential names.
+_PRIVATE_MARKER = re.compile(r"[:/=,，]|bearer", re.IGNORECASE)
 _PRIVATE_TEXT = re.compile(
     r"""(?i)(?:https?://|javascript:|data:text/|bearer\s+)[^\s，。]*"""
     r"""|["']?(?:[\w.-]*(?:token|api[-_]?key|secret|authorization|password|session|cookie|order|credential|signature|booking|openid|passwd|authcode)[\w.-]*"""
@@ -348,6 +351,8 @@ def _public_data(payload: TripReportPayload) -> dict:
             decoded = unquote(unquote(value))
             if _PRIVATE_TEXT.search(decoded) or any(raw in decoded for raw in hidden):
                 return "〔已隐去〕"
+        if not _PRIVATE_MARKER.search(value):
+            return value
         return _PRIVATE_TEXT.sub("〔已隐去〕", value)
 
     # Do not apply arbitrary user note substrings to timestamps, stable IDs,

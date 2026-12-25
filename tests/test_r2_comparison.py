@@ -226,3 +226,33 @@ def test_sensitive_ids_never_escape_through_charges_or_comparisons():
     key = data["stays"][0]["quote"]["id"]
     assert key == data["comparisons"][1]["left"]
     assert any(c["stay_id"] == key and key in c["id"] for c in data["combinations"])
+
+
+@pytest.mark.parametrize(
+    "private",
+    [
+        "bEaReR\tHIDDEN",
+        "custom.sessionKey=HIDDEN",
+        "签名: HIDDEN",
+        "/home/HIDDEN",
+        "104.1234,30.5678",
+        "104.1234，30.5678",
+        "token%253DHIDDEN",
+    ],
+)
+def test_export_redacts_each_private_text_form(private):
+    s = matched()
+    s.stays[0].quote.terms = private
+    html, data = exported(s)
+    assert private not in html and "HIDDEN" not in html
+    assert data["stays"][0]["quote"]["terms"] == "〔已隐去〕"
+
+
+def test_plain_text_still_respects_private_notes_per_report():
+    s = matched()
+    quote = s.stays[0].quote
+    quote.terms = "核对房型"
+    quote.notes = "核对房型"
+    assert exported(s)[1]["stays"][0]["quote"]["terms"] == "〔已隐去〕"
+    quote.notes = ""
+    assert exported(s)[1]["stays"][0]["quote"]["terms"] == "核对房型"
