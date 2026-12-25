@@ -145,9 +145,14 @@
         $("route").textContent = query.origin + (data.legacy ? " → " : " ⇄ ") + query.destination;
         document.title = $("route").textContent + " · Trip Copilot" + (data.demo ? " · 演示" : "");
         $("mode").textContent = "查询诊断";
-        $("rerun-command").value = data.rerun_command;
-        if (data.rerun_command.includes("--input trip.json"))
-            $("rerun-hint").textContent = "先在项目目录准备只含查询条件的 trip.json，再运行命令。";
+        if (data.rerun_command) {
+            $("rerun-command").value = data.rerun_command;
+        } else {
+            $("rerun-hint").textContent = "无法完整还原条件或来源，请按说明重新查询。";
+            $("rerun-command").value = "请准备只含原查询条件的 trip.json，使用 --input trip.json 导入，并用 --provider 明确选择来源。";
+            $("rerun-command").setAttribute("aria-label", "重查说明");
+            $("copy-rerun").textContent = "复制重查说明";
+        }
         const nights = (Date.parse(query.checkout) - Date.parse(query.checkin)) / 86400000;
         $("trip").textContent = join([query.depart + " — " + query.return_date, query.adults + " 位成人",
             query.rooms + " 间 " + nights + " 晚", query.hotel_area]);
@@ -457,7 +462,7 @@
         const rerun = field === "rerun-command";
         try {
             await navigator.clipboard.writeText($(field).value);
-            message("toast", rerun ? "已复制重查命令" : "已复制当前行程核对清单", "");
+            message("toast", rerun ? "已" + $("copy-rerun").textContent : "已复制当前行程核对清单", "");
             clearTimeout(toastTimer);
             toastTimer = setTimeout(() => $("toast").hidden = true, 2500);
         } catch {

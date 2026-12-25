@@ -4,13 +4,16 @@ import base64
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from trip_copilot.cli import app
 from trip_copilot.models import CN, Charge, Combination, ProviderStatus, Snapshot, TripReportPayload
 from trip_copilot.report import render
 
@@ -243,20 +246,84 @@ def test_future_schema_fails_closed(payload):
         render(payload.model_copy(update={"schema_version": 3}))
 
 
-def test_rerun_only_repeats_public_fliggy_conditions(payload):
+@pytest.mark.parametrize("area,rooms", [("春熙路", 1), ("春熙路2号", 2)])
+def test_rerun_only_repeats_public_fliggy_conditions(payload, area, rooms, tmp_path, monkeypatch):
     payload.demo = False
-    payload.provider_status["fliggy.flight.out"] = ProviderStatus(status="ok")
-    payload.provider_status["fliggy.hotel"] = ProviderStatus(status="empty")
-    payload.provider_status["tuniu"] = ProviderStatus(status="ok")
-    payload.query.start_location = "PRIVATE"
-    payload.query.hotel_area = "春熙路 & unsafe"
+    payload.provider_status = {
+        "fliggy.flight.out": ProviderStatus(status="ok"),
+        "fliggy.flight.back": ProviderStatus(status="expired"),
+        "fliggy.hotel": ProviderStatus(status="empty"),
+        "tuniu": ProviderStatus(status="disabled"),
+    }
+    payload.query.hotel_area = area
+    payload.query.rooms = rooms
+    payload.query.occupancy = [2] if rooms == 1 else [1, 1]
+    payload.query.room_type = "双床房"
+    payload.query.bags_kg = [23, 10]
+    payload.query.modes = ["flight"]
+    payload.query.hard_budget = payload.query.refundable_only = True
+    payload.query.budget_fen = 400001
+    payload.query.hotel_by = datetime.fromisoformat("2027-01-09T00:30+08:00")
+    payload.query.arrive_by = datetime.fromisoformat("2027-01-11T00:45+08:00")
     command = extract(render(payload))["rerun_command"]
-    assert "--from 上海 --to 成都" in command and "--adults 2 --rooms 1" in command
+    assert "--from 上海 --to 成都" in command and f"--adults 2 --rooms {rooms}" in command
     assert "--out-window 18:00-23:59 --back-window 18:00-23:59" in command
     assert "--provider fliggy.flight --provider fliggy.hotel" in command
     assert not re.search(r"PRIVATE|unsafe|&|tuniu|fliggy.rail|[\\/]", command)
-    payload.query.origin = "上海; unsafe"
-    assert extract(render(payload))["rerun_command"].endswith("--input trip.json")
+    assert f"--hotel-area {area}" in command and "--room-type 双床房" in command
+    seen = []
+
+    async def local(snapshot, *, enabled, **kwargs):
+        seen.append((snapshot.query, enabled))
+        return payload
+
+    monkeypatch.setattr("trip_copilot.pipeline.generate", local)
+    monkeypatch.chdir(tmp_path)
+    argv = shlex.split(command)
+    assert argv[:4] == ["uv", "run", "trip-copilot", "plan"]
+    result = CliRunner().invoke(app, argv[3:])
+    assert result.exit_code == 0
+    assert seen == [(payload.query, {"fliggy.flight", "fliggy.hotel"})]
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    [
+        {"origin": "上海; unsafe"},
+        {"hotel_area": "春熙路 & unsafe"},
+        {"room_type": "双床房$(unsafe)"},
+        {"start_location": "PRIVATE"},
+        {"end_location": "PRIVATE"},
+        {"flight_buffer_min": 99},
+        {"time_weight": 0.9},
+    ],
+)
+def test_rerun_never_silently_drops_conditions(payload, unsupported):
+    payload.demo = False
+    payload.provider_status = {"fliggy.hotel": ProviderStatus(status="ok")}
+    payload.query = payload.query.model_copy(update=unsupported)
+    public = extract(render(payload))
+    assert public["rerun_command"] is None
+    assert "PRIVATE" not in json.dumps(public)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        [],
+        ["fliggy"],
+        ["fliggy.flight.out"],
+        ["fliggy.hotel.extra"],
+        ["tuniu.hotel"],
+        ["tuniu", "fliggy.hotel"],
+        ["fliggy.rail", "amap"],
+    ],
+)
+def test_rerun_needs_an_exact_source_selection(payload, keys):
+    payload.demo = False
+    payload.provider_status = {key: ProviderStatus(status="ok") for key in keys}
+    payload.provider_status["fliggy.rail.out"] = ProviderStatus(status="disabled")
+    assert extract(render(payload))["rerun_command"] is None
 
 
 @pytest.mark.skipif(not NODE, reason="Budget filtering requires Node.js")

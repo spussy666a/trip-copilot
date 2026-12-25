@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from pydantic_core import to_json
 
-from ..models import TripReportPayload, parse_fen
+from ..models import TripQuery, TripReportPayload, parse_fen
 
 # A link is only a starting point for manual verification. Never forward a
 # deep-link payload, a redirect, an arbitrary subdomain, or a booking path.
@@ -197,41 +197,63 @@ def _safe_link(value: str | None) -> str | None:
     return f"https://{host}{url.path or '/'}"
 
 
-def _rerun(data: dict) -> str:
-    query = data["query"]
+_RERUN_FLAGS = {
+    "origin": "from",
+    "destination": "to",
+    "depart": "depart",
+    "return_date": "return",
+    "checkin": "checkin",
+    "checkout": "checkout",
+    "out_window": "out-window",
+    "back_window": "back-window",
+    "adults": "adults",
+    "rooms": "rooms",
+    "occupancy": "occupancy",
+    "bags_kg": "bags-kg",
+    "modes": "mode",
+    "hotel_area": "hotel-area",
+    "room_type": "room-type",
+    "hotel_by": "hotel-by",
+    "arrive_by": "arrive-by",
+    "budget_fen": "budget",
+    "hard_budget": "hard-budget",
+    "refundable_only": "refundable-only",
+}
+
+
+def _rerun(data: dict, original: TripQuery) -> str | None:
+    if data["demo"] or data["legacy"]:
+        return None
+    for key in ("origin", "destination", "hotel_area", "room_type"):
+        value = data["query"][key]
+        if value and not re.fullmatch(r"[\u3400-\u9fffA-Za-z0-9]{1,100}", value):
+            return None
+    query = {key: data["query"][key] for key in _RERUN_FLAGS}
+    if TripQuery.model_validate(query) != original:
+        return None
+    active = {k for k, v in data["provider_status"].items() if v["status"] != "disabled"}
     args = ["uv run trip-copilot plan --no-llm"]
-    if data["demo"]:
-        return args[0] + " --mock"
-    for name in ("flight", "rail", "hotel"):
-        if any(
-            key.split(".")[:2] == ["fliggy", name] and status["status"] != "disabled"
-            for key, status in data["provider_status"].items()
-        ):
-            args.append("--provider fliggy." + name)
-    if query["rooms"] != 1 or not all(
-        re.fullmatch(r"[\u3400-\u9fff]{1,24}", query[key]) for key in ("origin", "destination")
-    ):
-        return " ".join([*args, "--input trip.json"])
-    args.extend(
-        [
-            "--from " + query["origin"],
-            "--to " + query["destination"],
-            "--depart " + query["depart"],
-            "--return " + query["return_date"],
-            "--checkin " + query["checkin"],
-            "--checkout " + query["checkout"],
-            "--out-window " + query["out_window"],
-            "--back-window " + query["back_window"],
-            f"--adults {query['adults']} --rooms 1",
-        ]
-    )
-    if re.fullmatch(r"[\u3400-\u9fff]{1,24}", query["hotel_area"]):
-        args.append("--hotel-area " + query["hotel_area"])
-    if query["budget_fen"] is not None:
-        args.append(f"--budget {query['budget_fen'] // 100}.{query['budget_fen'] % 100:02}")
-    for key in ("hotel_by", "arrive_by"):
-        if query[key]:
-            args.append("--" + key.replace("_", "-") + " " + query[key])
+    for mode in ("flight", "rail", "hotel"):
+        source = "fliggy." + mode
+        legs = {source + ".out", source + ".back"} if mode != "hotel" else {source}
+        if source in active or legs <= active:
+            if mode != "hotel" and mode not in query["modes"]:
+                return None
+            args.extend(["--provider", source])
+            active.difference_update(legs | {source})
+    if active or len(args) == 1:
+        return None
+    for key, flag in _RERUN_FLAGS.items():
+        value = query[key]
+        if value is None or value == "" or value is False:
+            continue
+        if value is True:
+            args.append("--" + flag)
+            continue
+        if key == "budget_fen":
+            value = f"{value // 100}.{value % 100:02}"
+        for item in value if isinstance(value, list) else [value]:
+            args.extend(["--" + flag, str(item)])
     return " ".join(args)
 
 
@@ -307,7 +329,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                     entry["quote"]["link"] = link
         else:
             data[key] = scrub(value, key)
-    data["rerun_command"] = _rerun(data)
+    data["rerun_command"] = _rerun(data, payload.query)
     # Each sale is shared by many combinations. The HTML wire format stores
     # each sanitized charge once. The view resolves references before ranking.
     charge_ids = {}
