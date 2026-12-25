@@ -95,6 +95,23 @@ def test_only_short_price_masks_are_exported(payload, raw):
     assert entry.get("raw_price") == (raw if raw in ("7xx", "¥1xx") else None)
 
 
+def test_combination_export_preserves_offsets_and_scrubs_reference_lines(payload):
+    combo = payload.combinations[0]
+    combo.hotel_at = datetime.fromisoformat("2027-01-02T00:30:00+08:00")
+    combo.expires_at = datetime.fromisoformat("2027-01-01T16:30:00Z")
+    payload.query.start_location = "PRIVATE_HOME"
+    combo.reference_covered_items = ["起点 PRIVATE_HOME"]
+    combo.reference_missing_items = ["PRIVATE_HOME 接驳费"]
+    combo.reference_assumptions = ["从 PRIVATE_HOME 出发"]
+    item = extract(render(payload))["combinations"][0]
+    assert item["hotel_at"] == "2027-01-02T00:30:00+08:00"
+    assert item["expires_at"] == "2027-01-01T16:30:00Z"
+    assert item["reference_covered_items"] == ["起点 〔已隐去〕"]
+    assert item["reference_missing_items"] == ["〔已隐去〕 接驳费"]
+    assert item["reference_assumptions"] == ["从 〔已隐去〕 出发"]
+    assert combo.reference_assumptions == ["从 PRIVATE_HOME 出发"]
+
+
 def test_self_contained_and_deterministic(payload):
     html = render(payload)
     assert html == render(payload)

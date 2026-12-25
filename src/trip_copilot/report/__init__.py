@@ -163,33 +163,6 @@ _PUBLIC = {
     "selected_id": True,
     "recommended_ids": True,
 }
-_COMBINATION = {
-    "id": True,
-    "out_id": True,
-    "back_id": True,
-    "stay_id": True,
-    "bundle_id": True,
-    "known_fen": True,
-    "estimated_fen": True,
-    "total_fen": True,
-    "balance_fen": True,
-    "price_display_state": True,
-    "reference_subtotal_fen": True,
-    "reference_covered_items": True,
-    "reference_missing_items": True,
-    "reference_assumptions": True,
-    "missing": True,
-    "warnings": True,
-    "excluded": True,
-    "group": True,
-    "out_minutes": True,
-    "back_minutes": True,
-    "hotel_at": True,
-    "home_at": True,
-    "expires_at": True,
-    "frontier": True,
-    "reasons": True,
-}
 # Scrub accidental credentials and raw URLs in free-form diagnostics as well.
 _PRIVATE_TEXT = re.compile(
     r"""(?i)(?:https?://|javascript:|data:text/|bearer\s+)[^\s，。]*"""
@@ -338,21 +311,40 @@ def _public_data(payload: TripReportPayload) -> dict:
     # each sanitized charge once. The view resolves references before ranking.
     charge_ids = {}
     catalog = data["charge_catalog"] = []
+
+    def clean_lines(values: list[str]) -> tuple[str, ...]:
+        return tuple(map(clean, values)) if values else ()
+
     data["combinations"] = []
     for c in payload.combinations:
-        item = c.model_dump(mode="json", include=_COMBINATION)
-        for key in (
-            "missing",
-            "warnings",
-            "excluded",
-            "reasons",
-            "reference_covered_items",
-            "reference_missing_items",
-            "reference_assumptions",
-        ):
-            if item[key]:
-                item[key] = [clean(s) for s in item[key]]
-        item["charge_ids"] = []
+        item = {
+            "id": c.id,
+            "out_id": c.out_id,
+            "back_id": c.back_id,
+            "stay_id": c.stay_id,
+            "bundle_id": c.bundle_id,
+            "known_fen": c.known_fen,
+            "estimated_fen": c.estimated_fen,
+            "total_fen": c.total_fen,
+            "balance_fen": c.balance_fen,
+            "price_display_state": c.price_display_state,
+            "reference_subtotal_fen": c.reference_subtotal_fen,
+            "reference_covered_items": clean_lines(c.reference_covered_items),
+            "reference_missing_items": clean_lines(c.reference_missing_items),
+            "reference_assumptions": clean_lines(c.reference_assumptions),
+            "missing": clean_lines(c.missing),
+            "warnings": clean_lines(c.warnings),
+            "excluded": clean_lines(c.excluded),
+            "group": c.group,
+            "out_minutes": c.out_minutes,
+            "back_minutes": c.back_minutes,
+            "hotel_at": c.hotel_at,
+            "home_at": c.home_at,
+            "expires_at": c.expires_at,
+            "frontier": c.frontier,
+            "reasons": clean_lines(c.reasons),
+            "charge_ids": [],
+        }
         for charge in c.charges:
             reference = id(charge)
             if reference not in charge_ids:
