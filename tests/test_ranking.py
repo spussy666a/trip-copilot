@@ -6,7 +6,7 @@ import pytest
 from trip_copilot.engine.combine import _Builder, build_report
 from trip_copilot.engine.ranking import rank_combinations, recommend
 from trip_copilot.inputs import read_snapshot
-from trip_copilot.models import CN, Combination
+from trip_copilot.models import CN, Bundle, Combination
 
 NOW = datetime(2026, 12, 23, 10, tzinfo=CN)
 
@@ -283,6 +283,90 @@ def test_hard_constraints_precede_limit(constraint):
     assert report.recommended_ids
     assert {getattr(c, direction + "_id") for c in report.combinations} == {direction + "1.24"}
     assert any("硬约束" in msg and "24" in msg for msg in report.issues)
+
+
+def roundtrip_rooms(side="back", price=40000, verified=False):
+    sample = read_snapshot(Path("tests/fixtures/sha-ctu-weekend.json"), {})
+    out, back = sample.transports
+    out.separate = side in ("out", "both")
+    back.separate = side in ("back", "both")
+    ticket = back.quote.model_copy(update={"id": "rt", "unit": "group", "amount_fen": 260000})
+    sample.bundles = [Bundle(quote=ticket, out_id="out1", back_id="back1")]
+    for transfer in sample.transfers:
+        transfer.estimated = not verified
+    sample.stays = [sample.stays[0].model_copy(deep=True) for _ in range(11)]
+    for i, room in enumerate(sample.stays):
+        room.quote.id = f"h{i:02}"
+        room.quote.amount_fen = price if i == 10 else 30000 if i else 50000
+        if i < 10:
+            room.hold_until = datetime(2027, 1, 8, 22, tzinfo=CN)
+    return sample
+
+
+@pytest.mark.parametrize("side", ["back", "out"])
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize("variant", ["original", "highest", "reverse", "swap", "ten"])
+def test_room_limit_prefers_live_roundtrip_over_one_way(side, verified, variant):
+    price = 60000 if variant == "highest" else 40000
+    sample = roundtrip_rooms(side, price, verified)
+    target = sample.stays[-1]
+    if variant == "swap":
+        sample.stays[0].quote.id, target.quote.id = "h10", "h00"
+    elif variant == "ten":
+        sample.stays.pop(-2)
+    elif variant == "reverse":
+        sample.stays.reverse()
+    if side == "out":
+        sample.query.arrive_by = datetime(2027, 1, 10, 23, tzinfo=CN)
+        for room in sample.stays:
+            if room is not target:
+                room.hold_until = target.hold_until
+                sample.transfers.append(
+                    sample.transfers[3].model_copy(update={"stay_id": room.quote.id, "minutes": 95})
+                )
+    report = build_report(sample, NOW)
+    assert len({c.stay_id for c in report.combinations}) == 10
+    assert report.recommended_ids == [f"out1|back1|{target.quote.id}|rt"]
+    (trip,) = [c for c in report.combinations if c.group in ("complete", "estimated")]
+    assert trip.id == report.selected_id == report.recommended_ids[0]
+    assert trip.group == ("complete" if verified else "estimated")
+    assert trip.price_display_state == ("verified" if verified else "estimated")
+    assert trip.hotel_at == datetime(2027, 1, 8, 23, 10, tzinfo=CN)
+    assert trip.total_fen == 272000 + 2 * price
+    assert trip.balance_fen == 400000 - trip.total_fen
+    assert sum(c.group == "pending" for c in report.combinations) == 10
+    conflict = "最晚到家" if side == "out" else "最晚留房"
+    assert sum(conflict in " ".join(c.excluded) for c in report.combinations) == 9
+
+
+@pytest.mark.parametrize("side", ["none", "both"])
+def test_room_limit_with_complete_transport(side):
+    sample = roundtrip_rooms(side)
+    if side == "both":
+        sample.bundles.clear()
+    report = build_report(sample, NOW)
+    assert {c.stay_id for c in report.combinations} == {"h10"}
+    assert report.recommended_ids == ["out1|back1|h10|" + ("rt" if side == "none" else "")]
+
+
+@pytest.mark.parametrize("case", ["expired", "blocked", "all_conflict"])
+def test_room_limit_keeps_one_way_or_conflict_diagnostics(case):
+    sample = roundtrip_rooms("out" if case == "all_conflict" else "back")
+    if case == "expired":
+        sample.stays[-1].quote.amount_fen = 20000
+        sample.bundles[0].quote.expires_at = NOW
+    else:
+        sample.stays[-1].hold_until = sample.stays[0].hold_until
+    report = build_report(sample, NOW)
+    assert not report.recommended_ids
+    if case == "all_conflict":
+        assert all("最晚留房" in " ".join(c.excluded) for c in report.combinations)
+        assert any("所有方案均不可行" in reason for reason in report.issues)
+    else:
+        pending = [c for c in report.combinations if not c.bundle_id]
+        assert len(pending) == 10
+        assert all(c.group == "pending" and "缺少去程交通报价" in c.missing for c in pending)
+        assert ("h10" in {c.stay_id for c in pending}) == (case == "expired")
 
 
 @pytest.mark.parametrize("case", ["expired", "budget", "last", "unknown"])

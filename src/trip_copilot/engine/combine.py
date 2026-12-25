@@ -87,7 +87,8 @@ def _limit(
         stale = expired(sale.risk.expires_at, now)
         history_only = expired(match.expires_at, now)
         quality = 2 if sale.price is None else int(sale.risk.pending or bool(sale.bill.missing))
-        priority = (history_only, stale, quality)
+        one_way = not history_only and (match.out_id is None or match.back_id is None)
+        priority = (history_only, stale, one_way, quality)
         strata[priority, getattr(sale.item, "mode", "")].append(sale)
 
     selected = {}
@@ -481,14 +482,17 @@ class _Builder:
             if tickets and not (outgoing or returning):
                 return self._witness(rooms=[room], bundles=tickets)
             separate = self._witness(outgoing, returning, [room])
-            if (
-                not tickets
-                or isinstance(separate, Combination)
-                and not expired(separate.expires_at, self.now)
-            ):
+            if not tickets:
+                return separate
+            current = isinstance(separate, Combination) and not expired(separate.expires_at, self.now)
+            if current and outgoing and returning:
                 return separate
             bundled = self._witness(rooms=[room], bundles=tickets)
-            return bundled if isinstance(bundled, Combination) else separate
+            if isinstance(bundled, Combination) and (
+                not current or not expired(bundled.expires_at, self.now)
+            ):
+                return bundled
+            return separate
 
         def bundle_trials(sale):
             return self._witness(rooms=[] if sale.item.stay_id else rooms, bundles=[sale])
