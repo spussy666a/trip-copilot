@@ -32,6 +32,7 @@ def test_reference_roundtrip(sample):
         48000,
     )
     assert c.group == "estimated"
+    assert c.price_display_state == "estimated" and c.reference_subtotal_fen is None
     assert len(c.charges) == 8
     assert all(x.source and x.detail for x in c.charges)
     assert "2026-12-21" in c.charges[0].detail
@@ -44,6 +45,51 @@ def test_reference_roundtrip(sample):
     known = one(sample)
     assert (known.group, known.total_fen, known.known_fen) == ("complete", 352000, 352000)
     assert known.id == c.id
+    assert known.price_display_state == "verified"
+
+
+def test_reference_fares_are_not_strict_charges(sample):
+    for product in [*sample.transports, *sample.stays]:
+        product.quote.basis = "lead"
+        product.quote.available = None
+        product.quote.tax_included = None
+    sample.transfers.clear()
+    sample.transports[0].quote.amount_fen = 75000
+    sample.transports[1].quote.amount_fen = 54500
+    c = one(sample)
+    assert c.price_display_state == "reference_only"
+    assert (c.known_fen, c.estimated_fen, c.total_fen, c.balance_fen) == (0, 0, None, None)
+    assert c.reference_subtotal_fen == 259000
+    assert len(c.reference_covered_items) == 2
+    assert "750.00" in c.reference_covered_items[0]
+    assert "2 人" in c.reference_covered_items[1]
+    gaps = " ".join(c.reference_missing_items)
+    assert all(x in gaps for x in ("税费", "行李", "接驳", "2 晚", "同价"))
+    assert c.reference_assumptions
+    sample.transports[0].quote.currency = "USD"
+    assert one(sample).reference_subtotal_fen == 109000
+    sample.transports[1].quote.basis = "known"
+    c = one(sample)
+    assert c.known_fen == 109000 and c.reference_subtotal_fen is None
+    sample.transports[1].quote.amount_fen = None
+    assert one(sample).price_display_state == "unpriced"
+
+
+def test_only_documented_free_charges_allow_zero_total(sample):
+    for item in [*sample.transports, *sample.stays]:
+        item.quote.amount_fen = 0
+        item.quote.baggage_fen = 0
+    for item in sample.transfers:
+        item.amount_fen = 0
+        item.estimated = False
+    c = one(sample)
+    assert (c.price_display_state, c.total_fen) == ("verified", 0)
+    sample.transfers[0].estimated = True
+    assert one(sample).total_fen is None
+    sample.transports[0].quote.basis = "lead"
+    c = one(sample)
+    assert c.price_display_state == "unpriced" and c.reference_subtotal_fen is None
+    assert c.total_fen is c.balance_fen is None
 
 
 def test_missing_fare_preserves_other_costs(sample):

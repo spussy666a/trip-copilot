@@ -39,6 +39,7 @@ _QUOTE = {
     "observed_at",
     "expires_at",
     "available",
+    "reference_quantity",
     "terms",
     "link",
     "basis",
@@ -169,6 +170,11 @@ _COMBINATION = {
     "estimated_fen": True,
     "total_fen": True,
     "balance_fen": True,
+    "price_display_state": True,
+    "reference_subtotal_fen": True,
+    "reference_covered_items": True,
+    "reference_missing_items": True,
+    "reference_assumptions": True,
     "missing": True,
     "warnings": True,
     "excluded": True,
@@ -291,8 +297,17 @@ def _public_data(payload: TripReportPayload) -> dict:
     data["combinations"] = []
     for c in payload.combinations:
         item = c.model_dump(mode="json", include=_COMBINATION)
-        for key in ("missing", "warnings", "excluded", "reasons"):
-            item[key] = [clean(s) for s in item[key]]
+        for key in (
+            "missing",
+            "warnings",
+            "excluded",
+            "reasons",
+            "reference_covered_items",
+            "reference_missing_items",
+            "reference_assumptions",
+        ):
+            if item[key]:
+                item[key] = [clean(s) for s in item[key]]
         item["charge_ids"] = []
         for charge in c.charges:
             reference = id(charge)

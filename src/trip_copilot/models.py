@@ -15,6 +15,7 @@ Key = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,96}$")]
 Name = Annotated[str, Field(min_length=1, max_length=160)]
 Direction = Literal["out", "back"]
 Mode = Literal["flight", "rail"]
+PriceDisplayState = Literal["verified", "estimated", "reference_only", "unpriced"]
 Slot = Literal["out_start", "out_end", "back_start", "back_end"]
 
 
@@ -123,6 +124,7 @@ class Quote(Record):
     tax_included: bool | None = None
     tax_fen: Fen | None = None  # per quoted unit
     available: Annotated[int, Field(strict=True, ge=0)] | None = None
+    reference_quantity: Annotated[int, Field(strict=True, ge=0)] | None = None
     adults: Count | None = None
     rooms: Count | None = None
     nights: Count | None = None
@@ -296,6 +298,11 @@ class Combination(Record):
     estimated_fen: Fen = 0
     total_fen: Fen | None = None
     balance_fen: int | None = None
+    price_display_state: PriceDisplayState = "unpriced"
+    reference_subtotal_fen: Fen | None = None
+    reference_covered_items: list[str] = Field(default_factory=list)
+    reference_missing_items: list[str] = Field(default_factory=list)
+    reference_assumptions: list[str] = Field(default_factory=list)
     missing: list[str] = []
     warnings: list[str] = []
     excluded: list[str] = []

@@ -14,7 +14,16 @@ from ..models import (
     TripReportPayload,
 )
 from .comparison import compare_packages
-from .pricing import DIRECTION, SLOTS, Bill, Product, price_product, price_transfer
+from .pricing import (
+    DIRECTION,
+    SLOTS,
+    Bill,
+    Product,
+    display_state,
+    price_product,
+    price_transfer,
+    reference_summary,
+)
 from .ranking import recommend
 from .risk import (
     Journey,
@@ -203,7 +212,10 @@ class _Builder:
                 has_estimates = True
             else:
                 known += charge.amount_fen
+        if not missing and not (known + estimates) and (has_estimates or not charges):
+            missing.append("请核实全部费用是否免费")
         total = None if missing else known + estimates
+        reference = reference_summary([s.bill for s in sales], charges, missing) if missing else {}
         balance = check_budget(self.query, risk, known, total, has_estimates)
         if risk.excluded:
             group = "excluded"
@@ -225,6 +237,10 @@ class _Builder:
             estimated_fen=estimates,
             total_fen=total,
             balance_fen=balance,
+            price_display_state=display_state(
+                total, has_estimates, reference.get("reference_subtotal_fen")
+            ),
+            **reference,
             missing=missing,
             reasons=[],
             warnings=risk.warnings,

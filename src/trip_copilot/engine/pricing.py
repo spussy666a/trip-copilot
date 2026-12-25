@@ -1,8 +1,18 @@
 """Quote-local arithmetic. No price, tax, stock or baggage lookup by product name."""
 
 from dataclasses import dataclass, field
+from typing import TypedDict
 
-from ..models import Bundle, Charge, Quote, StayOffer, Transfer, TransportOffer, TripQuery
+from ..models import (
+    Bundle,
+    Charge,
+    PriceDisplayState,
+    Quote,
+    StayOffer,
+    Transfer,
+    TransportOffer,
+    TripQuery,
+)
 
 DIRECTION = {"out": "去程", "back": "返程"}
 SLOTS = {
@@ -19,6 +29,38 @@ Product = TransportOffer | StayOffer | Bundle
 class Bill:
     charges: list[Charge] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    reference_fen: int | None = None
+    reference_detail: str = ""
+
+
+def display_state(total: int | None, estimated: bool, reference: int | None) -> PriceDisplayState:
+    if total is not None:
+        return "estimated" if estimated else "verified"
+    return "reference_only" if reference is not None else "unpriced"
+
+
+class ReferenceSummary(TypedDict, total=False):
+    reference_subtotal_fen: int
+    reference_covered_items: list[str]
+    reference_missing_items: list[str]
+    reference_assumptions: list[str]
+
+
+def reference_summary(
+    bills: list[Bill], charges: list[Charge], missing: list[str]
+) -> ReferenceSummary:
+    fares = [bill for bill in bills if bill.reference_fen is not None]
+    if not fares:
+        return {"reference_missing_items": missing}
+    assumptions = ["按单人票面价乘成人数，假设每人同价。仅供参考，不保证同价库存。"]
+    if charges:
+        assumptions.append("账单已列费用另计，不含在参考小计内。")
+    return {
+        "reference_subtotal_fen": sum(b.reference_fen for b in fares),
+        "reference_covered_items": [b.reference_detail for b in fares],
+        "reference_missing_items": missing,
+        "reference_assumptions": assumptions,
+    }
 
 
 def yuan(fen: int) -> str:
@@ -63,7 +105,14 @@ def _base(query: TripQuery, item: Product, bill: Bill, label: str) -> None:
     stay = isinstance(item, StayOffer)
     lodging = stay or isinstance(item, Bundle) and item.stay_id
     if q.basis == "lead":
-        bill.missing.append(f"{label}仅有参考起价，缺少可核对的全程报价")
+        if isinstance(item, TransportOffer) and q.unit == "person" and q.amount_fen:
+            bill.reference_fen = q.amount_fen * query.adults
+            bill.reference_detail = f"{label}面价 {yuan(q.amount_fen)} 元 × {query.adults} 人"
+            bill.missing.append(f"{label}税费及同价余量待核实")
+        elif stay:
+            bill.missing.append(f"缺少 {query.rooms} 间 {query.nights} 晚的房费及税费")
+        else:
+            bill.missing.append(f"{label}缺少可核对的全程报价")
         return
     if q.unit in ("unknown", "first_night") or (
         not stay and q.unit in ("room_night", "nightly_average")
