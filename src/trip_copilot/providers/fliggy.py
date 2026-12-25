@@ -172,9 +172,11 @@ class CLI:
             tasks.append(asyncio.create_task(proc.stdout.read()))
             tasks.append(asyncio.create_task(_read_stderr(proc.stderr)))
             tasks.append(asyncio.create_task(proc.wait()))
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
-            for task in done:
-                task.result()
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
             data, stderr, code = (task.result() for task in tasks)
         except BaseException:
             cleanup = asyncio.gather(_reap(proc, tasks), return_exceptions=True)

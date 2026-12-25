@@ -329,3 +329,28 @@ def test_trial_work_is_bounded_without_losing_the_only_match(case, monkeypatch):
                 assert c.group == "pending" and not report.recommended_ids
             else:
                 assert c.total_fen == 352000 and report.recommended_ids == [c.id]
+
+
+def test_expired_transfer_start_reuses_history_until_a_live_route_is_found(monkeypatch):
+    s = many_offers(21, 11)
+    s.demo = False
+    now = datetime(2027, 1, 8, 17, tzinfo=CN)
+    for item in [*s.transports, *s.stays]:
+        item.quote.observed_at = now
+        if hasattr(item, "mode"):
+            item.mode = "flight"
+    s.transports[20].depart_at += timedelta(hours=1)
+    s.transports[20].arrive_at += timedelta(hours=2)
+    calls = 0
+    original = _Builder._combine
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(_Builder, "_combine", counted)
+    report = build_report(s, now)
+    assert calls <= len(report.combinations) + 2 * (42 + 11)
+    assert report.recommended_ids
+    assert all(key.startswith("out1.20|") for key in report.recommended_ids)

@@ -370,7 +370,7 @@ if (process.argv[2] === "search-train") setInterval(()=>{},1000);
 
 
 @pytest.mark.parametrize("real", [False, True], ids=["memory", "node"])
-@pytest.mark.parametrize("fault", ["stdout", "stderr", "timeout"])
+@pytest.mark.parametrize("fault", ["stdout", "stderr", "timeout", "cancel"])
 async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real, fault):
     node = shutil.which("node")
     if real and not node:
@@ -410,6 +410,8 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
 
         async def fail(*args):
             await read(1)
+            if fault == "cancel":
+                raise asyncio.CancelledError
             if fault == "timeout":
                 deadline.reschedule(loop.time())
                 with suppress(asyncio.CancelledError):
@@ -426,13 +428,12 @@ async def test_abnormal_pipe_exit_collects_all_tasks(monkeypatch, tmp_path, real
     monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
     loop.set_exception_handler(lambda _, context: errors.append(context["message"]))
     try:
-        with pytest.raises(TimeoutError if fault == "timeout" else OSError) as caught:
+        error = {"timeout": TimeoutError, "cancel": asyncio.CancelledError}.get(fault, OSError)
+        with pytest.raises(error) as caught:
             async with deadline:
                 await CLI(node or "node", entry).call("search-flight", {})
-        if fault != "timeout":
+        if error is OSError:
             assert caught.value is primary
-        else:
-            assert isinstance(caught.value, TimeoutError)
         loads.assert_not_called()
         assert processes[0].returncode is not None
         await asyncio.sleep(0)

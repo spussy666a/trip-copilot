@@ -331,6 +331,63 @@ def test_manual_transfer_changes_cutoff_and_blocks_direct_command(payload, repla
     assert extract(render(manual))["rerun_command"] is None
 
 
+@pytest.mark.skipif(not NODE or not os.getenv("CHROME_PATH"), reason="Requires offline Chrome")
+def test_replay_copy_button_uses_the_full_request_or_instructions(tmp_path, payload, replay):
+    flight = {"fliggy.flight"}
+    full = flight | {"fliggy.hotel"}
+    query = payload.query
+    query.hotel_area = "春熙路2号"
+    query.hotel_by = datetime.fromisoformat("2027-01-08T23:00+08:00")
+    before = replay(query, set(), full)
+    partial = replay(query, flight, full)
+    mixed = replay(query, set(), flight | {"rollinggo.hotel"})
+    direct = replay(query, set(), flight)
+    missing_rail = replay(query, full, {"fliggy"})
+    manual = replay(query, set(), full, [payload.transfers[1]])
+    query.modes = ["flight"]
+    restricted = replay(query, {"fliggy"}, {"fliggy"})
+    reports = [direct, restricted, before, partial, mixed, missing_rail, manual]
+    files = []
+    for index, report in enumerate(reports):
+        file = tmp_path / f"replay-{index}.html"
+        file.write_text(render(report), encoding="utf8")
+        files.append(str(file))
+    program = r"""
+const assert = require("node:assert/strict");
+const {pathToFileURL} = require("node:url");
+const {chromium} = require("playwright-core");
+(async()=>{
+    const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,
+        args:["--disable-background-networking","--disable-sync"]});
+    try {
+        const page = await browser.newPage({offline:true, serviceWorkers:"block",
+            permissions:["clipboard-read","clipboard-write"]});
+        await page.clock.setFixedTime(new Date(Date.now()+3600000));
+        for (const [i,file] of process.argv.slice(1).entries()) {
+            await page.goto(pathToFileURL(file).href);
+            const button=page.locator("#copy-rerun");
+            assert.ok(await button.isVisible());
+            const expected=await page.locator("#rerun-command").inputValue();
+            if(i<2){
+                assert.equal(await button.innerText(),"复制重查命令");
+                assert.match(expected,/--hotel-area 春熙路2号/);
+                const providers=Array.from(expected.matchAll(/--provider (\S+)/g),m=>m[1]);
+                assert.deepEqual(providers,i ? ["fliggy.flight","fliggy.hotel"] : ["fliggy.flight"]);
+            }else{
+                assert.equal(await button.innerText(),"复制重查说明");
+                assert.match(expected,/手填接驳.*--input trip.json.*--provider/);
+                assert.doesNotMatch(expected,/uv run|rollinggo/);
+            }
+            await button.click();
+            await page.waitForFunction(()=>document.querySelector("#toast").textContent.includes("已复制"));
+            assert.ok(await page.evaluate(async text=>await navigator.clipboard.readText()===text,expected));
+        }
+    } finally { await browser.close(); }
+})().catch(e=>{console.error(e.message);process.exitCode=1});
+"""
+    subprocess.run([NODE, "-e", program, *files], check=True, timeout=60)
+
+
 @pytest.mark.parametrize("area,rooms", [("春熙路", 1), ("春熙路2号", 2)])
 def test_rerun_only_repeats_public_fliggy_conditions(
     payload, area, rooms, tmp_path, monkeypatch, replay

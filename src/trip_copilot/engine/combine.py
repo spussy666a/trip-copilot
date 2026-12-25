@@ -352,27 +352,39 @@ class _Builder:
         self.witnesses[key] = match
         return match
 
+    def _historical(self, sale: Sale, rooms) -> bool:
+        if expired(sale.risk.expires_at, self.now):
+            return True
+        if self.snapshot.demo or not isinstance(sale.item, TransportOffer):
+            return False
+        for room in rooms or [None]:
+            route = self._route(sale.item.quote.id, room and room.item.quote.id, ())
+            if not expired(route.journey.risk.expires_at, self.now):
+                return False
+        return True
+
     def _witness(self, outgoing=(), returning=(), rooms=(), bundles=()) -> Combination | str:
         pools = []
         for choices in (outgoing, returning, rooms, bundles):
             if not choices:
-                pools.append(([None],))
+                pools.append([(False, [None])])
                 continue
             live, history = [], []
             for sale in choices:
                 if not sale.risk.excluded:
-                    pool = history if expired(sale.risk.expires_at, self.now) else live
+                    pool = history if self._historical(sale, rooms) else live
                     pool.append(sale)
             if not live and not history:
                 return choices[0].risk.excluded[0]
-            pools.append([pool for pool in (live, history) if pool])
+            pools.append(
+                [(stale, pool) for stale, pool in ((False, live), (True, history)) if pool]
+            )
 
         fallback = None
         reason = "已知费用超过预算硬上限"
-        for groups in product(*pools):
-            historical = any(
-                pool[0] and expired(pool[0].risk.expires_at, self.now) for pool in groups
-            )
+        for layer in product(*pools):
+            stale, groups = zip(*layer, strict=True)
+            historical = any(stale)
             if historical and fallback:
                 return fallback
             if self.query.hard_budget:
