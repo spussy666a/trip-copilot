@@ -31,12 +31,14 @@ def _same_empty(created, current):
 
 def _discard_empty(target: Path, created):
     """Leave the file alone if ownership, emptiness or exclusive access is uncertain."""
-    with suppress(OSError):
-        if os.name != "nt":
-            if _same_empty(created, target.lstat()):
-                target.unlink()
-            return
+    if os.name != "nt":
+        # A path can be replaced or written between a stat and an unlink.
+        typer.echo(f"未写出报告，保留占位文件或该路径现有内容，请核对 · {target}", err=True)
+        return
+    if created is None:
+        return
 
+    with suppress(OSError):
         # Windows blocks unlink while Path.open holds the file. After closing it,
         # reacquire without sharing or following links, then delete by verified handle.
         import _winapi
@@ -92,6 +94,7 @@ def probe(
         typer.echo("请指定 fliggy 或 tuniu、未来日期和新的 .html 文件", err=True)
         raise typer.Exit(2)
     created = None
+    written = False
     try:
         with file:
             created = os.fstat(file.fileno())
@@ -111,14 +114,14 @@ def probe(
             if not _same_empty(created, target.lstat()):
                 raise OSError
             file.write(html)
-        created = None
+        written = True
     except typer.Exit:
         raise
     except (OSError, ValueError, RuntimeError):
         typer.echo("单向查询或报告写入失败，未重试", err=True)
         raise typer.Exit(1)
     finally:
-        if created is not None:
+        if not written:
             _discard_empty(target, created)
     typer.echo(f"已写入离线工作台 · {len(report.transports)} 条单项候选")
     if output is None:

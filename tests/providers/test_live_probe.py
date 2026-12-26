@@ -512,6 +512,83 @@ async def test_probe_classifies_only_error_evidence(monkeypatch, layer, fields, 
 
 
 @pytest.mark.parametrize(
+    "text,expected",
+    [
+        ('{"code":429,"message":"busy"}', "limited"),
+        ('{"code":401,"requestId":"test-429-xyz"}', "unauthorized"),
+        ('{"code":"403","price":429}', "unauthorized"),
+        ('{"status":"401","message":"HTTP 429"}', "unauthorized"),
+        ('{"statusCode":403,"msg":"too many requests"}', "unauthorized"),
+        ('{"errorCode":"429","message":"HTTP 401"}', "limited"),
+        ('{"code":500,"message":"HTTP 429"}', "error"),
+        ('{"message":"HTTP 403 Forbidden","requestId":"HTTP 429"}', "unauthorized"),
+        ('{"requestId":"HTTP 429","price":401,"elapsed":403}', "error"),
+        ('{"code":{"message":"HTTP 429"},"message":"elapsed=403, price=401"}', "error"),
+        ('{"requestId":"HTTP 401","price":429,"elapsed":403}', "error"),
+        ('{"requestId":"HTTP 403","price":401,"elapsed":429}', "error"),
+        ('{"code":429,', "error"),
+        ('{"requestId":"HTTP 429",', "error"),
+        ('[{"requestId":"HTTP 403"}]', "error"),
+        ("HTTP 429 Too Many Requests", "limited"),
+        ("[upstream] HTTP 403 Forbidden", "unauthorized"),
+    ],
+)
+async def test_probe_tool_error_text(monkeypatch, text, expected):
+    calls = []
+
+    def reply(service):
+        result = {"isError": True, "content": [{"type": "text", "text": text}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
+
+    def pauses():
+        with closing(sqlite3.connect(".trip-copilot/providers.sqlite3")) as db:
+            return db.execute("SELECT account, until FROM pause").fetchall()
+
+    replay(monkeypatch, calls, reply)
+    first = (await pipeline.probe("tuniu", DAY)).provider_status["tuniu.flight.out"]
+    assert first.status == expected and first.calls == 1
+    assert calls == ["searchLowestPriceFlight"] and quota_count() == 1
+    saved = pauses()
+    if expected == "limited":
+        assert saved == [(digest("tuniu", "same"), first.retry_at.timestamp())]
+    else:
+        assert not saved and not first.retry_at
+    second = (await pipeline.probe("tuniu", DAY)).provider_status["tuniu.flight.out"]
+    allowed = int(expected != "limited")
+    assert second.status == expected and second.calls == allowed
+    assert calls == ["searchLowestPriceFlight"] * (1 + allowed)
+    assert quota_count() == 1 + allowed and pauses() == saved
+
+
+def test_tool_text_state_precedence_and_success():
+    content = [{"type": "text", "text": '{"code":401,"message":"HTTP 429"}'}]
+    with pytest.raises(mcp.Limited):
+        mcp._payload({"isError": True, "code": 429, "content": content})
+    with pytest.raises(PermissionError):
+        mcp._payload({"isError": True, "content": [{"type": "text", "text": "429"}, *content]})
+    payload = {"success": True, "message": "HTTP 429", "data": [{"price": 401}]}
+    result = {"isError": False, "content": [{"type": "text", "text": json.dumps(payload)}]}
+    assert mcp._payload(result) == payload
+
+
+@pytest.mark.parametrize("layer", ["http", "rpc"])
+async def test_denial_precedes_tool_text(monkeypatch, layer):
+    calls = []
+
+    def reply(service):
+        content = [{"type": "text", "text": '{"code":429,"message":"busy"}'}]
+        if layer == "http":
+            return httpx.Response(401, json={"isError": True, "content": content})
+        error = {"code": 403, "content": content}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": error})
+
+    replay(monkeypatch, calls, reply)
+    first = (await pipeline.probe("tuniu", DAY)).provider_status["tuniu.flight.out"]
+    assert first.status == "unauthorized" and first.calls == 1
+    assert calls == ["searchLowestPriceFlight"] and quota_count() == 1 and not quota_state(0)[-1]
+
+
+@pytest.mark.parametrize(
     "code,expected",
     [(401, "unauthorized"), (403, "unauthorized"), (429, "limited"), (500, "error")],
 )
@@ -556,12 +633,13 @@ def test_probe_output_error_precedes_quota(monkeypatch, filename):
         target.write_bytes(b"keep")
     result = invoke_probe(target)
     assert result.exit_code == 2 and not calls
+    assert "占位" not in result.output
     assert not Path(".trip-copilot").exists()
     if filename == "taken.html":
         assert target.read_bytes() == b"keep"
 
 
-def test_probe_output_winner_alone_may_query(monkeypatch):
+def test_probe_output_winner_alone_may_query(monkeypatch, capsys):
     target = Path("race.html")
     calls = []
     replay(monkeypatch, calls, success)
@@ -585,6 +663,7 @@ def test_probe_output_winner_alone_may_query(monkeypatch):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: attempt(), range(2)))
     assert sorted(results) == [0, 2]
+    assert "占位" not in capsys.readouterr().err
     assert calls == ["searchLowestPriceFlight", "searchLowestPriceTrain"] and quota_count() == 2
     assert "TC1234" in target.read_text(encoding="utf8")
 
@@ -618,8 +697,72 @@ def test_probe_cleans_only_its_own_empty_output(monkeypatch, change):
         assert target.read_bytes() == b"other data"
     elif change == "replace" and not Path("other.html").exists():
         assert target.read_bytes() == b""
-    else:
+    elif os.name == "nt":
         assert not target.exists()
+    else:
+        assert target.read_bytes() == b""
+        assert "保留" in result.stderr and str(target) in result.stderr
+
+
+@pytest.mark.parametrize("change", ["empty", "replace", "write"])
+def test_posix_probe_retains_output_without_path_deletion(monkeypatch, change):
+    target = Path("reports/aborted.html")
+    other = Path("competitor")
+    body = {"empty": b"", "replace": b"r" * 100, "write": b"w" * 99}[change]
+    other.write_bytes(body)
+    discard = cli._discard_empty
+    deleted = []
+    snapshots = []
+
+    def after_close(path, created):
+        def snapshot():
+            stat = path.stat()
+            return SimpleNamespace(
+                st_dev=stat.st_dev,
+                st_ino=10 if os.path.samestat(created, stat) else 12,
+                st_ctime_ns=stat.st_ctime_ns,
+                st_size=stat.st_size,
+            )
+
+        initial = snapshot()
+        if change == "replace":
+            other.replace(path)
+        elif change == "write":
+            path.write_bytes(body)
+        current = snapshot()
+        snapshots.extend([(initial.st_ino, initial.st_size), (current.st_ino, current.st_size)])
+        # A path check could return the original snapshot just before the conflicting edit.
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "lstat", lambda _: initial)
+            patch.setattr(os, "unlink", deleted.append)
+            patch.setattr(os, "remove", deleted.append)
+            discard(path, initial)
+
+    monkeypatch.setattr(cli, "os", SimpleNamespace(name="posix", path=os.path, fstat=os.fstat))
+    monkeypatch.setattr(cli, "_discard_empty", after_close)
+    monkeypatch.setattr(pipeline, "secret", lambda _: None)
+    result = invoke_probe(target)
+    assert result.exit_code == 3 and not Path(".trip-copilot").exists()
+    assert snapshots == [(10, 0), (12 if change == "replace" else 10, len(body))]
+    assert not deleted and target.read_bytes() == body
+    assert "保留" in result.stderr and "占位文件" in result.stderr and str(target) in result.stderr
+    assert "已删除" not in result.stderr
+
+
+def test_posix_notice_only_after_creation(monkeypatch):
+    def fail_stat(fd):
+        raise OSError
+
+    monkeypatch.setattr(cli, "os", SimpleNamespace(name="posix", fstat=fail_stat))
+    monkeypatch.setattr(pipeline, "secret", lambda _: pytest.fail("unexpected lookup"))
+    target = Path("empty.html")
+    result = invoke_probe(target)
+    assert result.exit_code == 1 and target.read_bytes() == b""
+    assert "保留" in result.stderr and "占位文件" in result.stderr and str(target) in result.stderr
+    for invalid in (target, "invalid?.html"):
+        refused = invoke_probe(invalid)
+        assert refused.exit_code == 2 and "占位" not in refused.output
+    assert target.read_bytes() == b"" and not Path(".trip-copilot").exists()
 
 
 @pytest.mark.parametrize("body", [b"", b"other data"])

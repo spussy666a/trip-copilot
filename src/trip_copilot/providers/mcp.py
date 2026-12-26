@@ -41,9 +41,9 @@ class Limited(Exception):
 
 def _error_code(data):
     for field in ("statusCode", "errorCode", "code", "status"):
-        code = str(data.get(field))
-        if re.fullmatch(r"[45][0-9]{2}", code):
-            return code
+        code = data.get(field)
+        if isinstance(code, (int, str)) and re.fullmatch(r"[45][0-9]{2}", str(code)):
+            return str(code)
     return None
 
 
@@ -57,8 +57,30 @@ def _raise_code(code):
 
 def check_error(data):
     # Structured errors win. IDs, prices, timing fields and arbitrary metadata are not messages.
+    objects = [data, data.get("data"), data.get("structuredContent")]
+    plain = []
+    for item in data.get("content") or ():
+        if not isinstance(item, dict) or item.get("type") != "text":
+            continue
+        text = item.get("text")
+        if not isinstance(text, str):
+            continue
+        text = text.strip()
+        if text.startswith(("{", "[")):
+            try:
+                parsed = json.loads(text)
+            except (ValueError, RecursionError):
+                # Keep tagged plain errors such as "[upstream] HTTP 403".
+                if re.match(r"\[[\w .:-]+\]\s", text):
+                    plain.append(text)
+                continue
+            if isinstance(parsed, dict):
+                objects.append(parsed)
+        else:
+            plain.append(text)
+
     messages = []
-    for obj in (data, data.get("data"), data.get("structuredContent")):
+    for obj in objects:
         if not isinstance(obj, dict):
             continue
         if code := _error_code(obj):
@@ -66,17 +88,11 @@ def check_error(data):
         for field in ("message", "msg", "errorMessage", "error_description"):
             if isinstance(obj.get(field), str):
                 messages.append(obj[field])
-    for item in data.get("content") or ():
-        if (
-            isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-        ):
-            text = item["text"].strip()
-            # Some MCP tools prefix their error text with the status alone.
-            if match := re.match(r"^(401|403|429)(?:\s|[:：]|$)", text):
-                _raise_code(match[1])
-            messages.append(text)
+    for text in plain:
+        # Some MCP tools prefix their error text with the status alone.
+        if match := re.match(r"^(401|403|429)(?:\s|[:：]|$)", text):
+            _raise_code(match[1])
+        messages.append(text)
     msg = "\n".join(messages).lower()
     if match := re.search(r"\bhttp(?:/\d[.\d]*)?(?: status(?: code)?)?[ :=]+(401|403|429)\b", msg):
         _raise_code(match[1])
