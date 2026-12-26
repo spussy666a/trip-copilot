@@ -420,6 +420,69 @@ def test_round_trip_savings_require_both_legs_and_seller_rights():
             )
 
 
+def through_ticket_with_fees(kg, fee):
+    s = through_ticket(identical=True)
+    for leg in s.transports:
+        leg.included_kg = kg
+        leg.quote.baggage_included = kg > 0
+        leg.quote.baggage_fen = 5000
+    q = s.bundles[0].quote
+    q.terms = f"不可退；免费托运行李额 {kg} 公斤；购票条件：不限"
+    q.baggage_included = kg > 0
+    q.baggage_fen = fee
+    return s
+
+
+@pytest.mark.parametrize(
+    "kg,fee,single_total,bundle_total,comparable",
+    [
+        pytest.param(15, 10000, 352000, 324000, False, id="quoted-not-charged"),
+        pytest.param(15, None, 352000, 324000, False, id="unknown-fee"),
+        pytest.param(20, None, 342000, 324000, True, id="covered"),
+        pytest.param(0, 10000, 352000, 334000, True, id="all-fees-charged"),
+    ],
+)
+def test_through_ticket_excess_baggage(kg, fee, single_total, bundle_total, comparable):
+    s = through_ticket_with_fees(kg, fee)
+    assert s.query.bags_kg == [20, 0]
+    bundle, single = build_report(s, NOW).combinations
+    assert (bundle.total_fen, single.total_fen) == (bundle_total, single_total)
+    assert [c.amount_fen for c in bundle.charges if "托运行李" in c.label] == (
+        [10000] if kg == 0 else []
+    )
+    assert [c.amount_fen for c in single.charges if "托运行李" in c.label] == (
+        [5000, 5000] if kg < 20 else []
+    )
+    _, data = exported(s)
+    reasons = next(c["reasons"] for c in data["combinations"] if c["bundle_id"])
+    for lines in (bundle.reasons, reasons):
+        if comparable:
+            assert "与同款单买相比预计节省 180.00 元" in lines
+        else:
+            assert any("联票超额行李补费待核" in line for line in lines)
+            assert not any("节省" in line for line in lines)
+    assert data["bundles"][0]["rights"]["comparable"] is comparable
+    if not comparable:
+        assert all(c["different_terms"] for c in data["combinations"])
+        assert not any(
+            re.search("节省|可少花|省钱", line)
+            for c in data["combinations"]
+            for line in c["reasons"] + c["warnings"]
+        )
+
+
+@pytest.mark.parametrize("index,direction", [(0, "去程"), (1, "返程")])
+def test_through_ticket_excess_baggage_needs_confirmed_fee_on_each_leg(index, direction):
+    s = through_ticket_with_fees(0, 10000)
+    s.query.bags_kg = [0, 20]
+    s.transports[index].quote.basis = "estimate"
+    _, data = exported(s)
+    rights = data["bundles"][0]["rights"]
+    assert rights["differences"] == [direction + "超额行李补费待核"]
+    assert not rights["comparable"]
+    assert not any("节省" in r for c in data["combinations"] for r in c["reasons"])
+
+
 def test_explicit_ticket_conditions_can_be_reordered_but_not_contradictory():
     s = through_ticket(identical=True)
     b = s.bundles[0]

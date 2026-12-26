@@ -3,9 +3,9 @@
 import re
 from datetime import datetime
 
-from ..models import MAX_FEN, Combination, Snapshot, StayOffer
+from ..models import MAX_FEN, Combination, Snapshot, StayOffer, TripReportPayload
 from ..resolver import comparison_pairs, normalized, same_property, unknown_evidence
-from .pricing import DIRECTION, price_product, yuan
+from .pricing import DIRECTION, price_product, product_label, yuan
 from .risk import check_departure, check_room, check_sale
 
 
@@ -46,10 +46,38 @@ def _ticket_clauses(terms):
     )
 
 
-def ticket_rights(snapshot: Snapshot) -> dict:
+def _baggage_charged(item, combinations: list[Combination]) -> bool:
+    """A quoted supplement is not proof that the seller's bill includes it."""
+    q = item.quote
+    if q.baggage_fen is None:
+        return False
+    label = product_label(item) + "托运行李"
+    found = False
+    for c in combinations:
+        sales = (c.bundle_id,) if c.bundle_id else (c.out_id, c.back_id)
+        if q.id not in sales or c.total_fen is None:
+            continue
+        fees = [line for line in c.charges if line.label == label]
+        if (
+            len(fees) != 1
+            or fees[0].source != q.source
+            or fees[0].estimated
+            or fees[0].amount_fen != q.baggage_fen
+            or sum(line.amount_fen for line in c.charges) != c.total_fen
+        ):
+            return False
+        found = True
+    return found
+
+
+def ticket_rights(snapshot: Snapshot, combinations: list[Combination] | None = None) -> dict:
     """Only explicit whole-ticket conditions can establish rights on both legs."""
     if not snapshot.bundles:
         return {}
+    if combinations is None:
+        combinations = snapshot.combinations if isinstance(snapshot, TripReportPayload) else []
+    # Each traveller must fit the allowance on each leg. Unused kilos cannot be pooled.
+    required = max(snapshot.query.bags_kg)
     tickets = {t.quote.id: t for t in snapshot.transports}
     rights = {}
     for bundle in snapshot.bundles:
@@ -58,6 +86,9 @@ def ticket_rights(snapshot: Snapshot) -> dict:
         q = bundle.quote
         refund, kg, purchase = _ticket_clauses(q.terms)
         differences = []
+        if kg is not None and required > kg and not _baggage_charged(bundle, combinations):
+            reason = "金额未知" if q.baggage_fen is None else "未入账或凭据不全"
+            differences.append(f"联票超额行李补费待核（{reason}）")
         for leg in (tickets[bundle.out_id], tickets[bundle.back_id]):
             name = DIRECTION[leg.direction]
             if unknown_evidence(refund) or leg.quote.terms != refund:
@@ -69,6 +100,8 @@ def ticket_rights(snapshot: Snapshot) -> dict:
                 or leg.included_kg != kg
             ):
                 differences.append(name + "行李")
+            elif required > kg and not _baggage_charged(leg, combinations):
+                differences.append(name + "超额行李补费待核")
             if unknown_evidence(purchase) or leg.purchase_condition != purchase:
                 differences.append(name + "购票条件")
         rights[q.id] = dict(
@@ -85,7 +118,7 @@ def compare_packages(snapshot: Snapshot, combinations: list[Combination]) -> Non
     if not snapshot.bundles:
         return
     bundles = {b.quote.id: b for b in snapshot.bundles}
-    rights = ticket_rights(snapshot)
+    rights = ticket_rights(snapshot, combinations)
     stays = {s.quote.id: s for s in snapshot.stays}
     tickets = {t.quote.id: t for t in snapshot.transports}
     separate = {(c.out_id, c.back_id, c.stay_id): c for c in combinations if not c.bundle_id}
