@@ -22,7 +22,7 @@ from ..models import (
     TransportOffer,
     TripQuery,
 )
-from .mcp import Limited
+from .mcp import Limited, check_http_denial
 
 SEARCH_SECONDS = 8
 TOTAL_SECONDS = 13
@@ -170,6 +170,7 @@ class Runner:
         if probe and (offline or cache is not None):
             raise ValueError("单向实查禁止混入缓存")
         self.probe = probe
+        self.probe_limit = 2
         self.provider = provider
         self.allowed: set[str] | None = None
         self.query = query
@@ -187,8 +188,15 @@ class Runner:
 
     def _reserve(self):
         if self.provider == "tuniu":
-            self.quota = Cache(Path.home() / ".trip-copilot")
-            retry = self.quota.reserve(self.account)
+            first = self.quota is None
+            if first:
+                self.quota = Cache(Path.home() / ".trip-copilot")
+            if first and self.probe:
+                retry, remaining = self.quota.reserve_with_remaining(self.account)
+                # An expiring window must not expand this run's initial budget.
+                self.probe_limit = 0 if retry is not None else min(2, 1 + remaining)
+            else:
+                retry = self.quota.reserve(self.account)
             if retry is not None:
                 raise Limited(until=datetime.fromtimestamp(retry, CN))
 
@@ -205,12 +213,10 @@ class Runner:
                     status.calls += 1
                     return await self.call(tool, args)
             except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as exc:
-                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in (
-                    502,
-                    503,
-                    504,
-                ):
-                    raise
+                if isinstance(exc, httpx.HTTPStatusError):
+                    check_http_denial(exc.response)
+                    if exc.response.status_code not in (502, 503, 504):
+                        raise
                 if self.probe or trial or deadline - monotonic() < 1:
                     raise
 
@@ -230,7 +236,7 @@ class Runner:
         if self.probe:
             # Enforce order and the two-call ceiling even if an adapter adds a fallback.
             sequence = ("flight.out", "rail.out")
-            if len(self.status) >= len(sequence) or name != sequence[len(self.status)]:
+            if len(self.status) >= self.probe_limit or name != sequence[len(self.status)]:
                 raise ValueError("单向实查不允许追加请求")
         if self.allowed is not None and name.partition(".")[0] not in self.allowed:
             return None

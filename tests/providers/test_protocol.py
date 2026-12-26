@@ -208,6 +208,16 @@ async def test_node_argv(monkeypatch):
     assert len(cmds) == 1 and probes == [["node", "-v"]]
 
 
+@pytest.mark.parametrize("suffix", [".JS", ".CjS", ".mJs"])
+def test_flyai_mixed_case_entry(tmp_path, monkeypatch, suffix):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(os, "environ", {})
+    script = tmp_path / ("flyai" + suffix)
+    script.touch()
+    monkeypatch.setattr(shutil, "which", lambda _: str(script))
+    assert fliggy._entry() == script.resolve()
+
+
 def test_verified_tools_and_explicit_priority(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(os, "environ", {})

@@ -5,16 +5,19 @@ import json
 import os
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import httpx
 import pytest
+import typer
 from typer.testing import CliRunner
 
-from trip_copilot import config, pipeline
+from trip_copilot import cli, config, pipeline
 from trip_copilot.cache import Cache, digest
 from trip_copilot.cli import app
 from trip_copilot.providers import fliggy, mcp
@@ -343,3 +346,310 @@ async def test_key_transport_rejects_scope():
     for name, args in (("multiCabinDetails", {}), ("searchLowestPriceTrain", {"pageNum": 2})):
         with pytest.raises(ValueError):
             await mcp.tuniu_search(name, args, api_key=KEY)
+
+
+def quota_state(now):
+    with closing(sqlite3.connect(".trip-copilot/providers.sqlite3")) as db:
+        account = digest("tuniu", "same")
+        times = [r[0] for r in db.execute("SELECT at FROM quota WHERE account=?", (account,))]
+        paused = db.execute("SELECT until FROM pause WHERE account=?", (account,)).fetchone()
+        return (
+            len(times),
+            5 - sum(t > now - 60 for t in times),
+            50 - sum(t > now - 86400 for t in times),
+            bool(paused),
+        )
+
+
+@pytest.mark.parametrize("age,remaining", [(59, (4, 45)), (56, (0, 45)), (86399, (4, 1))])
+async def test_probe_initial_cap_survives_window_rollover(monkeypatch, age, remaining):
+    now = 2_000_000_000
+    monkeypatch.setattr("trip_copilot.cache.time", lambda: now)
+    cache = Cache(Path(".trip-copilot"))
+    history = [now - age] * 4 if age < 60 else [now - age + 120 * i for i in range(49)]
+    for at in history:
+        assert cache.reserve(digest("tuniu", "same"), now=at) is None
+    calls = []
+    observed = []
+
+    def advance(service):
+        nonlocal now
+        observed.append(quota_state(now))
+        now += 2
+        return success(service)
+
+    replay(monkeypatch, calls, advance)
+    report = await pipeline.probe("tuniu", DAY)
+    assert calls == ["searchLowestPriceFlight"]
+    assert observed == [(5, 0, 45, False) if age < 60 else (50, 4, 0, False)]
+    assert quota_state(now) == (len(history) + 1, *remaining, False)
+    assert report.provider_status["tuniu.flight.out"].calls == 1
+    train = report.provider_status["tuniu.rail.out"]
+    assert train.status == "limited" and train.calls == 0 and not train.retry_at
+
+
+async def test_probe_does_not_precharge_rail_or_bypass_competing_reservation(monkeypatch):
+    now = 2_000_000_000
+    monkeypatch.setattr("trip_copilot.cache.time", lambda: now)
+    account = digest("tuniu", "same")
+    for _ in range(3):
+        assert Cache(Path(".trip-copilot")).reserve(account) is None
+    calls, observed = [], []
+
+    def compete(service):
+        # An independent connection consumes the last slot while flight is in progress.
+        observed.append(quota_state(now))
+        observed.append(Cache(Path(".trip-copilot")).reserve(account))
+        return success(service)
+
+    replay(monkeypatch, calls, compete)
+    report = await pipeline.probe("tuniu", DAY)
+    assert observed == [(4, 1, 46, False), None]
+    assert calls == ["searchLowestPriceFlight"]
+    assert quota_state(now) == (5, 0, 45, False)
+    train = report.provider_status["tuniu.rail.out"]
+    assert train.status == "limited" and train.calls == 0 and train.retry_at.timestamp() == now + 60
+
+
+async def test_concurrent_probes_share_last_two_slots(monkeypatch):
+    now = 2_000_000_000
+    monkeypatch.setattr("trip_copilot.cache.time", lambda: now)
+    account = digest("tuniu", "same")
+    for _ in range(3):
+        assert Cache(Path(".trip-copilot")).reserve(account) is None
+    calls = []
+    replay(monkeypatch, calls, success)
+    send = httpx.AsyncHTTPTransport.handle_async_request
+    flights = asyncio.Barrier(2)
+
+    async def synchronize(self, request):
+        response = await send(self, request)
+        await asyncio.wait_for(flights.wait(), timeout=5)
+        return response
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", synchronize)
+    reports = await asyncio.gather(*(pipeline.probe("tuniu", DAY) for _ in range(2)))
+    assert calls == ["searchLowestPriceFlight"] * 2
+    assert quota_state(now) == (5, 0, 45, False)
+    for report in reports:
+        assert report.provider_status["tuniu.flight.out"].status == "ok"
+        rail = report.provider_status["tuniu.rail.out"]
+        assert rail.status == "limited" and rail.calls == 0
+    assert sum(bool(r.provider_status["tuniu.rail.out"].retry_at) for r in reports) == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", ["bad\nheader", "非ASCII", "bad\x7fvalue"], ids=["control", "unicode", "delete"]
+)
+async def test_probe_rejects_malformed_before_runner_and_http(monkeypatch, invalid):
+    from trip_copilot.providers import base
+
+    calls = []
+    replay(monkeypatch, calls, success)
+    monkeypatch.setenv("TUNIU_API_KEY", invalid)
+    runner = base.Runner
+    built = []
+
+    def track(*args, **kwargs):
+        built.append(True)
+        return runner(*args, **kwargs)
+
+    monkeypatch.setattr(base, "Runner", track)
+    report = await pipeline.probe("tuniu", DAY)
+    status = report.provider_status["tuniu.flight.out"]
+    assert status.calls == 0 and not calls and not built
+    assert status.status == "unauthorized" and not Path(".trip-copilot").exists()
+    assert invalid not in render(report) and invalid not in report.model_dump_json()
+    with pytest.raises(PermissionError):
+        await mcp.tuniu_search(
+            "searchLowestPriceFlight",
+            {"departureCityName": "上海", "arrivalCityName": "成都", "departureDate": str(DAY)},
+            api_key=invalid,
+        )
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "layer, fields, expected",
+    [
+        ("rpc", {"code": 401, "requestId": "test-429-xyz"}, "unauthorized"),
+        ("rpc", {"code": 400, "price": 429}, "error"),
+        ("rpc", {"code": 500, "message": "elapsed=403"}, "error"),
+        ("tool", {"statusCode": "403", "message": "HTTP 429"}, "unauthorized"),
+        ("tool", {"code": 500, "requestId": "test-401-xyz", "message": "票价 429 元"}, "error"),
+        ("business", {"errorCode": 429, "message": "HTTP 401"}, "limited"),
+        ("business", {"code": 400, "message": "price=429"}, "error"),
+        ("rpc", {"code": -32000, "message": "HTTP 403 Forbidden"}, "unauthorized"),
+        ("http", {"code": 401}, "unauthorized"),
+        ("http", {"code": 429}, "limited"),
+    ],
+)
+async def test_probe_classifies_only_error_evidence(monkeypatch, layer, fields, expected):
+    calls = []
+
+    def reply(service):
+        if layer == "http":
+            return httpx.Response(fields["code"])
+        data = {"jsonrpc": "2.0", "id": 1}
+        if layer == "rpc":
+            data["error"] = fields
+        elif layer == "tool":
+            data["result"] = {"isError": True, **fields}
+        else:
+            data["result"] = {"structuredContent": {"successCode": False, **fields}}
+        return httpx.Response(200, json=data)
+
+    replay(monkeypatch, calls, reply)
+    first = await pipeline.probe("tuniu", DAY)
+    status = first.provider_status["tuniu.flight.out"]
+    assert status.status == expected and status.calls == 1
+    assert calls == ["searchLowestPriceFlight"] and quota_count() == 1
+    assert quota_state(0)[-1] == (expected == "limited")
+    second = await pipeline.probe("tuniu", DAY)
+    allowed = int(expected != "limited")
+    assert second.provider_status["tuniu.flight.out"].calls == allowed
+    assert calls == ["searchLowestPriceFlight"] * (1 + allowed) and quota_count() == 1 + allowed
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [(401, "unauthorized"), (403, "unauthorized"), (429, "limited"), (500, "error")],
+)
+async def test_http_exception_uses_response_status(monkeypatch, code, expected):
+    calls = []
+
+    def raise_status(service):
+        request = httpx.Request("POST", "https://example.invalid")
+        response = httpx.Response(code, request=request, headers={"Retry-After": "90"})
+        raise httpx.HTTPStatusError("elapsed=403, price=429", request=request, response=response)
+
+    replay(monkeypatch, calls, raise_status)
+    report = await pipeline.probe("tuniu", DAY)
+    assert calls == ["searchLowestPriceFlight"] and quota_count() == 1
+    assert report.provider_status["tuniu.flight.out"].status == expected
+    assert quota_state(0)[-1] == (code == 429)
+
+
+def invoke_probe(target):
+    return CliRunner().invoke(
+        app, ["probe", "--provider", "tuniu", "--depart", str(DAY), "--output", str(target)]
+    )
+
+
+def test_probe_direction_in_visible_source_reason(monkeypatch):
+    calls = []
+    replay(monkeypatch, calls, success)
+    assert invoke_probe("direction.html").exit_code == 0
+    html = Path("direction.html").read_text(encoding="utf8")
+    payload = json.loads(html.split('id="trip-data">', 1)[1].split("</script>", 1)[0])
+    reason = payload["provider_status"]["tuniu.flight.out"]["reason"]
+    assert "仅查去程，未查返程和住宿" in reason and "仅查首页" in reason
+    assert not payload["stays"] and all(t["direction"] == "out" for t in payload["transports"])
+
+
+@pytest.mark.parametrize("filename", ["invalid?.html", "taken.html"])
+def test_probe_output_error_precedes_quota(monkeypatch, filename):
+    calls = []
+    replay(monkeypatch, calls, success)
+    target = Path(filename)
+    if filename == "taken.html":
+        target.write_bytes(b"keep")
+    result = invoke_probe(target)
+    assert result.exit_code == 2 and not calls
+    assert not Path(".trip-copilot").exists()
+    if filename == "taken.html":
+        assert target.read_bytes() == b"keep"
+
+
+def test_probe_output_winner_alone_may_query(monkeypatch):
+    target = Path("race.html")
+    calls = []
+    replay(monkeypatch, calls, success)
+    gate = Barrier(2, timeout=10)
+    original = Path.open
+
+    def contend(self, mode="r", *args, **kwargs):
+        if self == target and "x" in mode:
+            gate.wait()
+        return original(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", contend)
+
+    def attempt():
+        try:
+            cli.probe("tuniu", str(DAY), target)
+        except typer.Exit as exc:
+            return exc.exit_code
+        return 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: attempt(), range(2)))
+    assert sorted(results) == [0, 2]
+    assert calls == ["searchLowestPriceFlight", "searchLowestPriceTrain"] and quota_count() == 2
+    assert "TC1234" in target.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("change", ["empty", "nonempty", "replace", "abort"])
+def test_probe_cleans_only_its_own_empty_output(monkeypatch, change):
+    target = Path("aborted.html")
+    seen = []
+
+    def missing(name):
+        seen.append(target.is_file())
+        if change == "abort":
+            raise RuntimeError
+        if change == "nonempty":
+            target.write_bytes(b"other data")
+        if change == "replace":
+            other = Path("other.html")
+            other.touch()
+            try:
+                other.replace(target)
+            except PermissionError:
+                # Windows can prevent replacement until the exclusive owner closes.
+                assert os.name == "nt"
+        return None
+
+    monkeypatch.setattr(pipeline, "secret", missing)
+    result = invoke_probe(target)
+    assert seen == [True] and result.exit_code == (1 if change == "abort" else 3)
+    assert not Path(".trip-copilot").exists()
+    if change == "nonempty":
+        assert target.read_bytes() == b"other data"
+    elif change == "replace" and not Path("other.html").exists():
+        assert target.read_bytes() == b""
+    else:
+        assert not target.exists()
+
+
+@pytest.mark.parametrize("body", [b"", b"other data"])
+def test_probe_never_removes_a_replacement_after_close(monkeypatch, body):
+    target = Path("released.html")
+    other = Path("competitor")
+    other.write_bytes(body)
+    cleanup = cli._discard_empty
+
+    def replace_before_cleanup(path, created):
+        other.replace(path)
+        cleanup(path, created)
+
+    monkeypatch.setattr(cli, "_discard_empty", replace_before_cleanup)
+    monkeypatch.setattr(pipeline, "secret", lambda _: None)
+    result = invoke_probe(target)
+    assert result.exit_code == 3 and target.read_bytes() == body
+    assert not other.exists() and not Path(".trip-copilot").exists()
+
+
+def test_probe_does_not_overwrite_foreign_bytes(monkeypatch):
+    target = Path("shared.html")
+    calls = []
+
+    def reply(service):
+        if service == "flight":
+            target.write_bytes(b"other data")
+        return success(service)
+
+    replay(monkeypatch, calls, reply)
+    assert invoke_probe(target).exit_code == 1
+    assert target.read_bytes() == b"other data"
+    assert calls == ["searchLowestPriceFlight", "searchLowestPriceTrain"] and quota_count() == 2

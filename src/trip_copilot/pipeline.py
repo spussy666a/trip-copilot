@@ -23,20 +23,28 @@ async def probe(provider: str, depart: date) -> TripReportPayload | None:
     query = TripQuery(
         origin="上海", destination="成都", depart=depart, return_date=depart + timedelta(days=1)
     )
-    if provider == "tuniu":
-        key = secret("TUNIU_API_KEY")
-        if not key:
-            return None
-        call = partial(mcp.tuniu_search, api_key=key)
-        collect = tuniu.probe
+    snapshot = Snapshot(query=query)
+    key = secret("TUNIU_API_KEY") if provider == "tuniu" else None
+    if provider == "tuniu" and not key:
+        return None
+    if key is not None and not mcp.valid_api_key(key):
+        snapshot.provider_status["tuniu.flight.out"] = ProviderStatus(
+            status="unauthorized", calls=0, reason="凭据格式无效，未发起查询"
+        )
     else:
-        call = fliggy.installed()
-        collect = fliggy.collect
-    run = Runner(provider, query, None, False, call, monotonic(), probe=True)
-    run.allowed = {"flight", "rail"}
-    await collect(run)
-    snapshot = Snapshot(query=query, provider_status=run.status)
-    merge(snapshot, run.offers)
+        if provider == "tuniu":
+            call = partial(mcp.tuniu_search, api_key=key)
+            collect = tuniu.probe
+        else:
+            call = fliggy.installed()
+            collect = fliggy.collect
+        run = Runner(provider, query, None, False, call, monotonic(), probe=True)
+        run.allowed = {"flight", "rail"}
+        await collect(run)
+        snapshot.provider_status.update(run.status)
+        merge(snapshot, run.offers)
+    flight = snapshot.provider_status[f"{provider}.flight.out"]
+    flight.reason = " · ".join(filter(None, ("单向仅查去程，未查返程和住宿", flight.reason)))
     report = build_report(snapshot, datetime.now(CN))
     report.requested_sources = [f"{provider}.flight", f"{provider}.rail"]
     report.issues = [

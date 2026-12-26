@@ -79,6 +79,13 @@ class Cache:
 
     def reserve(self, account: str, *, now: float | None = None) -> float | None:
         """Return next permitted epoch on denial. Exceptions must stop the caller."""
+        retry, _ = self.reserve_with_remaining(account, now=now)
+        return retry
+
+    def reserve_with_remaining(
+        self, account: str, *, now: float | None = None
+    ) -> tuple[float | None, int]:
+        """Charge one call and snapshot the remaining capacity in the same transaction."""
         with closing(self._open()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             at = time() if now is None else now
@@ -98,9 +105,10 @@ class Cache:
                 used[49] + 86400 if len(used) >= 50 else 0,
             )
             if until > at:
-                return until
+                return until, 0
             db.execute("INSERT INTO quota VALUES(?,?)", (account, at))
-            return None
+            minute = sum(t > at - 60 for t in used)
+            return None, min(5 - minute, 50 - len(used)) - 1
 
     def pause(self, account: str, until: float):
         with closing(self._open()) as db, db:

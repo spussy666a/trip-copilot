@@ -39,38 +39,60 @@ class Limited(Exception):
         self.retry_at = max(now + timedelta(seconds=1), self.retry_at)
 
 
-def _denied(data):
-    return any(
-        str(data.get(field)) in ("401", "403", "429")
-        for field in ("code", "status", "statusCode", "errorCode")
-    )
+def _error_code(data):
+    for field in ("statusCode", "errorCode", "code", "status"):
+        code = str(data.get(field))
+        if re.fullmatch(r"[45][0-9]{2}", code):
+            return code
+    return None
+
+
+def _raise_code(code):
+    if code == "429":
+        raise Limited()
+    if code in ("401", "403"):
+        raise PermissionError
+    raise RuntimeError("供应商拒绝查询")
 
 
 def check_error(data):
-    msg = str(data).lower()
-    if re.search(r"\b429\b", msg):
-        raise Limited()
-    if re.search(r"\b(?:401|403)\b", msg):
-        raise PermissionError
-    if (
-        any(
-            x in msg
-            for x in (
-                "限流",
-                "频繁",
-                "超过调用限制",
-                "rate limit",
-                "too many requests",
-                "quota exceeded",
-            )
+    # Structured errors win. IDs, prices, timing fields and arbitrary metadata are not messages.
+    messages = []
+    for obj in (data, data.get("data"), data.get("structuredContent")):
+        if not isinstance(obj, dict):
+            continue
+        if code := _error_code(obj):
+            _raise_code(code)
+        for field in ("message", "msg", "errorMessage", "error_description"):
+            if isinstance(obj.get(field), str):
+                messages.append(obj[field])
+    for item in data.get("content") or ():
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ):
+            text = item["text"].strip()
+            # Some MCP tools prefix their error text with the status alone.
+            if match := re.match(r"^(401|403|429)(?:\s|[:：]|$)", text):
+                _raise_code(match[1])
+            messages.append(text)
+    msg = "\n".join(messages).lower()
+    if match := re.search(r"\bhttp(?:/\d[.\d]*)?(?: status(?: code)?)?[ :=]+(401|403|429)\b", msg):
+        _raise_code(match[1])
+    if any(
+        x in msg
+        for x in (
+            "限流",
+            "频繁",
+            "超过调用限制",
+            "rate limit",
+            "too many requests",
+            "quota exceeded",
         )
-        or str(data.get("code")) == "429"
     ):
         raise Limited()
-    if any(x in msg for x in ("unauthorized", "鉴权", "认证失败")) or str(data.get("code")) in (
-        "401",
-        "403",
-    ):
+    if any(x in msg for x in ("unauthorized", "鉴权", "认证失败")):
         raise PermissionError
     raise RuntimeError("供应商拒绝查询")
 
@@ -90,16 +112,20 @@ async def _message(response: httpx.Response, request_id: int):
     return json.loads(await response.aread())
 
 
+def check_http_denial(response: httpx.Response):
+    if response.status_code == 429:
+        raise Limited(response.headers.get("Retry-After", ""))
+    if response.status_code in (401, 403):
+        raise PermissionError
+
+
 async def _post(http, url, headers, body):
     method = body["method"]
     notify = method == "notifications/initialized"
     async with http.stream(
         "POST", url, headers=headers, json=body, follow_redirects=False
     ) as response:
-        if response.status_code == 429:
-            raise Limited(response.headers.get("Retry-After", ""))
-        if response.status_code in (401, 403):
-            raise PermissionError
+        check_http_denial(response)
         response.raise_for_status()
         if method == "initialize" and "mcp-session-id" in response.headers:
             headers["Mcp-Session-Id"] = response.headers["mcp-session-id"]
@@ -114,7 +140,7 @@ async def _post(http, url, headers, body):
 
 
 def _payload(result):
-    if result.get("isError") or _denied(result):
+    if result.get("isError") or _error_code(result):
         check_error(result)
     payload = result.get("structuredContent")
     if payload is None:
@@ -124,16 +150,24 @@ def _payload(result):
         payload = json.loads(strings[0])
     if not isinstance(payload, dict):
         raise ValueError("未识别的 MCP 对象")
-    if payload.get("success") is False or payload.get("successCode") is False or _denied(payload):
+    if (
+        payload.get("success") is False
+        or payload.get("successCode") is False
+        or _error_code(payload)
+    ):
         check_error(payload)
     return payload
+
+
+def valid_api_key(value: str) -> bool:
+    return bool(value) and value.isascii() and value.isprintable() and value == value.strip()
 
 
 async def tuniu_search(tool: str, args: dict, *, api_key: str) -> dict:
     """Static production apiKey transport from tuniu-cli 1.1.4. No session replay."""
     if tool not in ("searchLowestPriceFlight", "searchLowestPriceTrain"):
         raise ValueError("单向实查只允许搜索")
-    if not api_key or not api_key.isascii() or not api_key.isprintable():
+    if not valid_api_key(api_key):
         raise PermissionError
     if set(args) != {"departureCityName", "arrivalCityName", "departureDate"} or (
         args["departureCityName"],

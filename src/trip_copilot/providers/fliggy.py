@@ -102,7 +102,7 @@ def _entry():
     if shim := shutil.which("flyai"):
         path = Path(shim).resolve()
         candidates.append(
-            path if path.suffix in (".js", ".cjs", ".mjs") else path.parent / FLIGGY_BUNDLE
+            path if path.suffix.lower() in (".js", ".cjs", ".mjs") else path.parent / FLIGGY_BUNDLE
         )
     return next((p for p in candidates if p.is_absolute() and p.is_file()), None)
 

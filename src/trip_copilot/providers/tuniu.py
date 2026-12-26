@@ -5,7 +5,7 @@ from collections import deque
 from time import monotonic
 
 from ..engine.pricing import price_product
-from ..models import StayOffer, TransportOffer, parse_fen
+from ..models import ProviderStatus, StayOffer, TransportOffer, parse_fen
 from ..resolver import unknown_evidence
 from . import base
 from .base import Page, Runner, count, currency, local, matches, route, rows
@@ -364,6 +364,11 @@ async def probe(run: Runner):
             page.reason = "仅查首页，可能截断"
 
     for mode, tool in (("flight", "searchLowestPriceFlight"), ("rail", "searchLowestPriceTrain")):
+        if mode == "rail" and run.probe_limit == 1:
+            run.status["tuniu.rail.out"] = ProviderStatus(
+                status="limited", calls=0, reason="启动时配额仅余一次，未查询列车"
+            )
+            break
         page = await run.request(f"{mode}.out", tool, args, parse)
         if page is None or run.status[f"tuniu.{mode}.out"].status in ("invalid", "expired"):
             break

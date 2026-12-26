@@ -1,5 +1,7 @@
 import asyncio
+import os
 import webbrowser
+from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
 
@@ -18,6 +20,55 @@ def main():
     """国内自由行 · 独立选票和住宿，离线比较。"""
 
 
+def _same_empty(created, current):
+    return (
+        created.st_ino != 0
+        and os.path.samestat(created, current)
+        and created.st_ctime_ns == current.st_ctime_ns
+        and current.st_size == 0
+    )
+
+
+def _discard_empty(target: Path, created):
+    """Leave the file alone if ownership, emptiness or exclusive access is uncertain."""
+    with suppress(OSError):
+        if os.name != "nt":
+            if _same_empty(created, target.lstat()):
+                target.unlink()
+            return
+
+        # Windows blocks unlink while Path.open holds the file. After closing it,
+        # reacquire without sharing or following links, then delete by verified handle.
+        import _winapi
+        import ctypes
+        import msvcrt
+
+        delete, open_reparse_point = 0x10000, 0x200000
+        handle = _winapi.CreateFile(
+            str(target),
+            _winapi.GENERIC_READ | delete,
+            0,
+            0,
+            _winapi.OPEN_EXISTING,
+            open_reparse_point,
+            0,
+        )
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except OSError:
+            _winapi.CloseHandle(handle)
+            return
+        with os.fdopen(fd, "rb") as owned:
+            if _same_empty(created, os.fstat(owned.fileno())):
+                disposition = ctypes.c_int(1)
+                ctypes.windll.kernel32.SetFileInformationByHandle(
+                    ctypes.c_void_p(handle),
+                    4,  # FileDispositionInfo
+                    ctypes.byref(disposition),
+                    ctypes.sizeof(disposition),
+                )
+
+
 @app.command()
 def probe(
     provider: str = typer.Option(..., help="只选 fliggy 或 tuniu"),
@@ -33,31 +84,42 @@ def probe(
         if provider not in ("fliggy", "tuniu") or not datetime.now(CN).date() < day < date.max:
             raise ValueError
         target = output or DEFAULT_OUTPUT / datetime.now(CN).strftime("probe-%Y%m%d-%H%M%S-%f.html")
-        if target.suffix.lower() != ".html" or target.exists() or target.is_symlink():
+        if target.suffix.lower() != ".html" or any(c in target.name for c in '<>:"|?*'):
             raise ValueError
         target.parent.mkdir(parents=True, exist_ok=True)
+        file = target.open("x", encoding="utf-8", newline="\n")
     except (OSError, ValueError):
         typer.echo("请指定 fliggy 或 tuniu、未来日期和新的 .html 文件", err=True)
         raise typer.Exit(2)
+    created = None
     try:
-        report = asyncio.run(search(provider, day))
-        if report is None:
-            typer.echo("本机未检测到 TUNIU_API_KEY，调用 0 次，配置后无需重启即可重试。")
-            raise typer.Exit(3)
-        if provider == "tuniu":
-            typer.echo("已检测到 TUNIU_API_KEY")
-        for label, status in report.provider_status.items():
-            calls = status.calls if status.calls is not None else "未确认"
-            count = status.upstream_count if status.upstream_count is not None else "未知"
-            typer.echo(f"{label} · {status.status} · 调用 {calls} · 返回 {count} · {status.reason}")
-        html = render(report)
-        with target.open("x", encoding="utf-8", newline="\n") as file:
+        with file:
+            created = os.fstat(file.fileno())
+            report = asyncio.run(search(provider, day))
+            if report is None:
+                typer.echo("本机未检测到 TUNIU_API_KEY，调用 0 次，配置后无需重启即可重试。")
+                raise typer.Exit(3)
+            if provider == "tuniu":
+                typer.echo("已检测到 TUNIU_API_KEY")
+            for label, status in report.provider_status.items():
+                calls = status.calls if status.calls is not None else "未确认"
+                count = status.upstream_count if status.upstream_count is not None else "未知"
+                typer.echo(
+                    f"{label} · {status.status} · 调用 {calls} · 返回 {count} · {status.reason}"
+                )
+            html = render(report)
+            if not _same_empty(created, target.lstat()):
+                raise OSError
             file.write(html)
+        created = None
     except typer.Exit:
         raise
     except (OSError, ValueError, RuntimeError):
         typer.echo("单向查询或报告写入失败，未重试", err=True)
         raise typer.Exit(1)
+    finally:
+        if created is not None:
+            _discard_empty(target, created)
     typer.echo(f"已写入离线工作台 · {len(report.transports)} 条单项候选")
     if output is None:
         typer.echo(str(target))
