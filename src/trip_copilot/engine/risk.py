@@ -129,6 +129,8 @@ def check_room(query: TripQuery, stay: StayOffer, now: datetime, *, package: boo
         risk.verify("留房截止时间冲突或日期不明，请向酒店确认")
     if stay.earliest and stay.earliest.astimezone(CN).date() > query.checkout:
         risk.excluded.append("最早入住时间已超过退房日期")
+    if stay.earliest and stay.hold_until and stay.earliest > stay.hold_until:
+        risk.excluded.append(f"最早入住晚于留房截止 {stay.hold_until.astimezone(CN):%m-%d %H:%M}")
     if (stay.checkin and stay.checkin != query.checkin) or (
         stay.checkout and stay.checkout != query.checkout
     ):

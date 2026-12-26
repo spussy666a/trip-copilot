@@ -625,6 +625,7 @@ def test_refund_evidence_independent_of_baggage(rule):
         cabinClass="经济舱",
         baggageInfo="免费托运行李额 20 公斤",
         refundChangeRule=rule,
+        buyCondition="须提前一天购票",
     )
     tuniu._flight(p, {}, flight, cabin, s.query, "out", True)
     a = p.offers[0]
@@ -639,6 +640,7 @@ def test_refund_evidence_independent_of_baggage(rule):
     else:
         assert pair["delta_fen"] is None and "退改条款" in pair["differences"]
     assert a.included_kg == 20 and a.quote.baggage_included is True
+    assert a.purchase_condition == "须提前一天购票"
     assert a.quote.terms == ("不可退" if rule == "不可退" else None)
 
 
@@ -877,3 +879,121 @@ async def test_top_k_does_not_partition_tuniu_flight_cache(tmp_path, monkeypatch
         again = await replay("tuniu", q, tmp_path, flight_call(calls), "flight")
         assert len(calls) == 3 and again.offers == first.offers
         assert again.status["tuniu.flight.out.detail"].status == "cached"
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("field", ["vendorId", "sellerId", "supplierId"])
+@pytest.mark.parametrize("change", ["stock", "price", "duplicate"])
+def test_seller_blanks_cannot_split_conflicting_rates(provider, field, change):
+    data, _, plans = first_rate(provider)
+    plan_key = "ratePlanId" if provider == "rollinggo" else "vendorRatePlanId"
+    price_key = "totalPrice" if provider == "rollinggo" else "rmbPrices"
+    original = plans[0]
+    other = deepcopy(original)
+    if change == "stock":
+        other["available"] = 0
+    if change == "price":
+        other[price_key] = "123.45"
+    sibling = dict(original, **{plan_key: 2}, ratePlanName="兄弟价")
+    seller = dict(original, **{field: "seller-B"}, ratePlanName="独立卖家")
+    for blank in [None, "", " \t "]:
+        other[field] = blank
+        for order in ("AB", "BA", "ABBA"):
+            plans[:] = [original if k == "A" else other for k in order] + [seller, sibling]
+            page = parse_rates(provider, data)
+            expected = {"兄弟价", "独立卖家"}
+            if change == "duplicate":
+                expected.add(original["ratePlanName"])
+            assert {s.plan for s in page.offers} == expected
+            assert len(page.offers) == len(expected)
+            assert bool(page.skipped) == (change != "duplicate")
+            s = trip()
+            s.stays = page.offers
+            report = build_report(s, NOW)
+            assert len(report.combinations) == len(expected) and report.recommended_ids
+            assert {c.total_fen for c in report.combinations} == {
+                340520 if provider == "rollinggo" else 338210
+            }
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_room_seller_survives_empty_plan_field(provider):
+    data, room, plans = first_rate(provider)
+    room["sellerId"] = "seller-A"
+    plans.append(dict(plans[0], sellerId="  ", available=0))
+    plans.append(dict(plans[0], sellerId="seller-B", ratePlanName="独立卖家"))
+    page = parse_rates(provider, data)
+    assert page.skipped and [o.plan for o in page.offers] == ["独立卖家"]
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("level", ["room", "plan"])
+@pytest.mark.parametrize("later_hold", [None, "04:00"])
+def test_hold_resolved_before_later_checkin_override(provider, level, later_hold):
+    data, room, plans = first_rate(provider)
+    data["policies"]["holdUntil"] = "22:30"
+    child = room if level == "room" else plans[0]
+    child["checkInTime"] = "23:30"
+    if later_hold:
+        child["hold_until"] = later_hold
+    stay, c = late_arrival(provider, data)
+    assert stay.earliest == datetime(2027, 1, 8, 23, 30, tzinfo=CN)
+    assert stay.hold_until == datetime(2027, 1, 8, 22, 30, tzinfo=CN)
+    assert c.group == "excluded" and "22:30" in " ".join(c.excluded)
+
+
+@pytest.mark.parametrize(
+    "provider,part", [("tuniu", "flight"), ("tuniu", "hotel"), ("rollinggo", "hotel")]
+)
+async def test_blocked_detail_labels_are_local(provider, part, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    q = trip().query
+    calls = []
+    search = scheduled_flights(calls) if part == "flight" else hotel_call(provider, calls)
+
+    async def block(tool, args):
+        if "flightNo" in args or "hotelId" in args:
+            calls.append("blocked")
+            raise PermissionError
+        return await search(tool, args)
+
+    run = await replay(provider, q, tmp_path, block, part)
+    assert calls.count("blocked") == 1
+    assert run.blocked.reason == "授权失败，请核对凭据"
+    details = [s for name, s in run.status.items() if ".detail" in name]
+    assert len(details) == 5 and sum(s.calls for s in details) == 1
+    labels = (
+        ["首选 TC101", "首选 TC200", "递补 TC102", "递补 TC201", "递补 TC103"]
+        if part == "flight"
+        else [f"第 {i} 家" for i in range(1, 6)]
+    )
+    assert [s.reason for s in details] == [f"{label} · {run.blocked.reason}" for label in labels]
+
+
+@pytest.mark.parametrize(
+    "patch,reason",
+    [
+        ({"baggageInfo": "免费托运行李额 0 公斤"}, "托运行李"),
+        ({"taxIncluded": None}, "税费"),
+        ({"remainingSeats": 1}, "库存不足"),
+        ({"remainingSeats": None}, "库存未知"),
+    ],
+)
+async def test_detail_fallback_explains_actual_shortfall(patch, reason, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    calls = []
+    upstream = scheduled_flights(calls)
+
+    async def change(tool, args):
+        response = await upstream(tool, args)
+        if args.get("flightNo") == "TC101":
+            response["cabinInfo"][0].update(patch)
+        return response
+
+    run = await replay("tuniu", trip().query, tmp_path, change, "flight")
+    assert calls[2:] == ["TC101", "TC200", "TC102"]
+    detail = run.status["tuniu.flight.out.detail"].reason
+    assert reason in detail
+    for wrong in {"托运行李", "税费", "库存不足", "库存未知"} - {reason}:
+        assert wrong not in detail
+    assert "递补 TC102" in run.status["tuniu.flight.out.detail.2"].reason

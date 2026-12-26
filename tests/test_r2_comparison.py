@@ -2,6 +2,8 @@
 
 import json
 import re
+import shutil
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -9,7 +11,7 @@ import pytest
 
 from trip_copilot.engine.combine import build_report
 from trip_copilot.engine.comparison import compare_cross_platform
-from trip_copilot.models import CN, Snapshot
+from trip_copilot.models import CN, Bundle, Snapshot
 from trip_copilot.report import _safe_link, render
 
 NOW = datetime(2026, 12, 23, 10, tzinfo=CN)
@@ -333,3 +335,179 @@ def test_purchase_conditions_are_independent_and_redacted():
     pair = data["comparisons"][0]
     assert pair["delta_fen"] is None and "购票条件" in pair["differences"]
     assert data["transports"][-1]["purchase_condition"] == "〔已隐去〕"
+
+
+@pytest.mark.parametrize(
+    "hotel,registry,point,expected",
+    [
+        ("同址另一家酒店", None, (104.2, 30.5), None),
+        ("春熙路·青禾旅店　", None, (104.2, 30.5), 5000),
+        ("青禾旅店别名", "branch", (104.2, 30.5), 5000),
+        ("青禾旅店别名", "branch", (104.1, 30.5), None),
+        ("春熙路·青禾旅店", None, None, None),
+    ],
+)
+def test_property_name_and_coordinates_gate_all_savings(hotel, registry, point, expected):
+    s = matched()
+    s.transports.pop()
+    a, b = s.stays
+    a.gcj02, b.gcj02 = (104.2, 30.5), point
+    a.property_key = b.property_key = registry
+    b.hotel = hotel
+    for _ in range(2):
+        _, data = exported(s)
+        (pair,) = data["comparisons"]
+        assert pair["delta_fen"] == expected
+        assert ("门店身份" in pair["differences"]) == (expected is None)
+        if expected is None:
+            assert not any("可少花" in r for c in data["combinations"] for r in c["reasons"])
+            assert not any("省钱" in c["reasons"] for c in data["combinations"])
+        s.stays.reverse()
+
+
+def test_invalid_coordinates_cannot_identify_a_branch():
+    s = matched()
+    s.transports.pop()
+    for stay in s.stays:
+        stay.property_key = None
+        stay.gcj02 = (0, 0)
+    (pair,) = compare_cross_platform(s, NOW)
+    assert pair["delta_fen"] is None and "门店身份" in pair["differences"]
+
+
+def through_ticket(*, identical=False):
+    s = matched()
+    s.transports.pop()
+    s.stays.pop()
+    for t in s.transports:
+        t.included_kg = 20
+        t.quote.baggage_included = True
+        t.quote.baggage_fen = None
+        t.quote.terms = "不可退"
+        t.purchase_condition = (
+            "不限" if identical else ("限成人" if t.direction == "out" else "限会员")
+        )
+    quote = s.transports[0].quote.model_copy(
+        update=dict(
+            id="through",
+            source="联票卖家",
+            amount_fen=232000 if identical else 222000,
+            unit="group",
+            baggage_included=identical,
+            baggage_fen=None if identical else 10000,
+            terms="不可退；免费托运行李额 20 公斤；购票条件：不限" if identical else "不可退",
+        )
+    )
+    s.bundles = [Bundle(quote=quote, out_id="out1", back_id="back1")]
+    return s
+
+
+def test_round_trip_savings_require_both_legs_and_seller_rights():
+    for identical in [False, True]:
+        s = through_ticket(identical=identical)
+        report = build_report(s, NOW)
+        bundle, single = report.combinations
+        assert bundle.bundle_id == "through" and single.total_fen - bundle.total_fen == 18000
+        _, data = exported(s)
+        if identical:
+            assert "与同款单买相比预计节省 180.00 元" in bundle.reasons
+        else:
+            assert "行李" in " ".join(bundle.reasons) and "购票条件" in " ".join(bundle.reasons)
+            assert not any(
+                "节省" in text or "可少花" in text or text == "省钱"
+                for c in data["combinations"]
+                for text in c["reasons"] + c["warnings"]
+            )
+
+
+def test_explicit_ticket_conditions_can_be_reordered_but_not_contradictory():
+    s = through_ticket(identical=True)
+    b = s.bundles[0]
+    b.quote.terms = "购票条件:不限；不可退；免费托运行李额20kg"
+    assert "预计节省 180.00 元" in " ".join(build_report(s, NOW).combinations[0].reasons)
+    b.quote.terms += "；购票条件:限学生"
+    assert "节省" not in " ".join(build_report(s, NOW).combinations[0].reasons)
+
+
+@pytest.mark.parametrize("leg", [0, 1])
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("terms", None, "退改"),
+        ("terms", "可退", "退改"),
+        ("baggage_included", None, "行李"),
+        ("baggage_included", False, "行李"),
+        ("included_kg", None, "行李"),
+        ("included_kg", 30, "行李"),
+        ("purchase_condition", None, "购票"),
+        ("purchase_condition", "限新客", "购票"),
+    ],
+)
+def test_through_ticket_single_leg_missing_or_different(leg, field, value, reason):
+    s = through_ticket(identical=True)
+    ticket = s.transports[leg]
+    setattr(ticket.quote if field in {"terms", "baggage_included"} else ticket, field, value)
+    c = next(c for c in build_report(s, NOW).combinations if c.bundle_id)
+    text = " ".join(c.reasons)
+    assert ("去程" if leg == 0 else "返程") + reason in text
+    assert "节省" not in text
+
+
+@pytest.mark.parametrize("terms", [None, "未知", "不可退", "不可退；免费托运行李额 20 公斤"])
+def test_through_ticket_never_assumes_missing_seller_evidence(terms):
+    s = through_ticket(identical=True)
+    s.bundles[0].quote.terms = terms
+    _, data = exported(s)
+    assert not any("节省" in r or "可少花" in r for c in data["combinations"] for r in c["reasons"])
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Offline report logic requires Node.js")
+def test_current_seller_rights_on_ticket_switch_and_checklist():
+    s = through_ticket()
+    s.transports[0].purchase_condition += " sessionKey=HIDDEN"
+    html, data = exported(s)
+    assert "HIDDEN" not in html
+    # Exercise the shipped display and checklist functions with local text-only controls.
+    script = html[html.index("    const names =") : html.index("    function setup()")]
+    checklist = html[html.index("    function checklist(") : html.index("    let toastTimer")]
+    program = (
+        """
+const assert = require("node:assert/strict");
+const data = JSON.parse(require("fs").readFileSync(0,"utf8")), query = data.query;
+const ids = new Map(), meta = new Map(), groupOf = c => c.group;
+const controls = {}, $ = key => controls[key] ||= {append(){}, replaceChildren(){}};
+const document = {createElement(){ return {append(){},dataset:{}} }};
+"""
+        + script
+        + checklist
+        + r"""
+const [out, back] = data.transports;
+for (const bundle of [null, data.bundles[0], null]) {
+    current = data.combinations.find(c=>c.bundle_id===(bundle?.quote.id||null));
+    current.charges = current.charge_ids.map(i=>data.charge_catalog[i]);
+    meta.set(current,{out,back,bundle,sales:(bundle?[bundle]:[out,back]).map(t=>t.quote)});
+    const segments = [flightInfo(out,bundle),flightInfo(back,bundle)];
+    checklist([]);
+    const copy = $("checklist").value;
+    assert.match(copy,/托运需求.*20.*0/);
+    for (const text of [...segments,copy]) {
+        if (bundle) {
+            assert.doesNotMatch(text,/限成人|限会员|免费额度 20 kg/);
+            assert.match(text,/不含托运行李/);
+        } else {
+            assert.match(text,/免费额度 20 kg/);
+            assert.match(text,/限成人|限会员/);
+        }
+    }
+    if (bundle) assert.match(copy,/联票托运行李.*100/);
+    else assert.match(copy,/限成人.*已隐去[^\n]*\n.*限会员/);
+}
+"""
+    )
+    subprocess.run(
+        [shutil.which("node"), "-e", program],
+        input=json.dumps(data),
+        text=True,
+        check=True,
+        timeout=30,
+    )

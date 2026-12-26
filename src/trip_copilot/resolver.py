@@ -4,7 +4,11 @@ import unicodedata
 from collections import defaultdict
 from itertools import combinations
 
-from .models import Snapshot, StayOffer, TransportOffer, property_id
+from pydantic import TypeAdapter, ValidationError
+
+from .models import Point, Snapshot, StayOffer, TransportOffer, property_id
+
+_POINT = TypeAdapter(Point)
 
 
 def merge(snapshot: Snapshot, offers: list[StayOffer | TransportOffer]) -> None:
@@ -96,6 +100,15 @@ def same_property(a: StayOffer, b: StayOffer) -> bool:
     left, right = property_id(a.property_key), property_id(b.property_key)
     if left and right and left != right:
         return False
-    if a.gcj02 and b.gcj02:
-        return a.gcj02 == b.gcj02
-    return bool(left and left == right)
+    if a.gcj02 and b.gcj02 and a.gcj02 != b.gcj02:
+        return False
+    if left and left == right:
+        return True
+    # Distinct hotels can share a building. Coordinates alone only find candidates.
+    if not a.gcj02 or a.gcj02 != b.gcj02:
+        return False
+    try:
+        _POINT.validate_python(a.gcj02)
+    except ValidationError:
+        return False
+    return not unknown_evidence(a.hotel) and normalized(a.hotel) == normalized(b.hotel)

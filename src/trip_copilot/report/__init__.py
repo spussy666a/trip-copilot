@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic_core import to_json
 
 from ..config import SOURCES
-from ..engine.comparison import compare_cross_platform
+from ..engine.comparison import compare_cross_platform, ticket_rights
 from ..engine.pricing import display_state
 from ..models import TripQuery, TripReportPayload, VerificationEntry, parse_fen
 
@@ -400,10 +400,15 @@ def _public_data(payload: TripReportPayload) -> dict:
         return obj
 
     data["provider_status"] = {clean(k): v for k, v in data["provider_status"].items()}
+    rights = ticket_rights(payload)
     for key, value in data.items():
         if key in ("transports", "stays", "bundles"):
             for entry, product in zip(value, getattr(payload, key), strict=True):
                 quote = product.quote
+                if quote.id in rights:
+                    entry["rights"] = rights[quote.id].copy()
+                    if quote.terms and clean(quote.terms) != quote.terms:
+                        entry["rights"].update(terms=None, purchase_condition=None)
                 unit_price = quote.amount_fen
                 if unit_price is None:
                     unit_price = parse_fen(quote.raw_price)
@@ -433,6 +438,10 @@ def _public_data(payload: TripReportPayload) -> dict:
         if pair["differences"]
         for key in (pair["left"], pair["right"])
     }
+    for bundle in payload.bundles:
+        evidence = rights.get(bundle.quote.id)
+        if evidence and not evidence["comparable"]:
+            different.update((bundle.out_id, bundle.back_id))
     if aliases:
         for pair in data["comparisons"]:
             for side in ("left", "right"):
@@ -493,7 +502,10 @@ def _public_data(payload: TripReportPayload) -> dict:
             "charge_ids": references,
         }
         if different and not different.isdisjoint((c.out_id, c.back_id, c.stay_id)):
-            item["reasons"] = tuple(r for r in item["reasons"] if not r.startswith("同组 "))
+            item["different_terms"] = True
+            item["reasons"] = tuple(
+                r for r in item["reasons"] if r != "省钱" and not r.startswith("同组 ")
+            )
         if aliases:
             for field in ("id", "out_id", "back_id", "stay_id", "bundle_id"):
                 item[field] = public_id(item[field])

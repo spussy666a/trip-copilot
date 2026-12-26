@@ -58,6 +58,11 @@
     const incomparable = new Set(data.comparisons.filter(p => p.delta_fen == null)
         .flatMap(p => [p.left + "|" + p.right, p.right + "|" + p.left]));
     function differentTerms(a, b) {
+        if (a.bundle_id !== b.bundle_id) {
+            const bundle = meta.get(a).bundle || meta.get(b).bundle;
+            if (a.bundle_id && b.bundle_id || !bundle.stay_id && (!bundle.rights?.comparable ||
+                a.out_id !== b.out_id || a.back_id !== b.back_id)) return true;
+        }
         return incomparable.size && ["out_id", "back_id", "stay_id"]
             .some(k => incomparable.has(a[k] + "|" + b[k]));
     }
@@ -147,14 +152,20 @@
             join(["最早入住 " + date(s.earliest), "最晚留房 " + date(s.hold_until)])
         ];
     }
-    function flightInfo(t) {
-        const allowance = t.included_kg == null ? "额度待核实" : t.included_kg + " kg";
+    function flightInfo(t, bundle) {
+        // Covered tickets supply the route, never the independent seller's rights.
+        const q = bundle ? bundle.quote : t.quote;
+        const rights = bundle ? bundle.rights : t;
+        const kg = rights?.included_kg;
+        const allowance = kg == null ? "免费额度待核实" : "免费额度 " + kg + " kg";
         const bags = t.mode === "flight" && join([
-            t.quote.baggage_included == null ? "托运行李是否包含待核实"
-                : yes(t.quote.baggage_included, "含托运行李", "不含托运行李"),
-            allowance
+            q.baggage_included == null ? "托运行李是否包含待核实"
+                : yes(q.baggage_included, "含托运行李", "不含托运行李"),
+            q.baggage_included !== false && allowance
         ]);
-        return join([bags, t.purchase_condition,
+        return join([bundle && q.source, bags,
+            rights?.purchase_condition ? "购票条件 " + rights.purchase_condition : t.mode === "flight" && "购票条件待核实",
+            bundle && (bundle.stay_id ? q.terms : rights?.terms || "联票退改待核实"),
             "票面 " + minutes(journey(t)), "提前 " + query[t.mode + "_buffer_min"] + " 分",
             "出站 " + query[t.mode + "_exit_min"] + " 分"]);
     }
@@ -188,7 +199,7 @@
             "入住 " + query.checkin + " 至 " + query.checkout,
             "逐间入住 " + query.occupancy.join(" / ") + " 人",
             "房型关键词 " + (query.room_type || "不限"),
-            "逐人托运 " + query.bags_kg.join(" / ") + " kg",
+            "逐人托运需求 " + query.bags_kg.join(" / ") + " kg",
             "交通方式 " + query.modes.map(m => modes[m]).join(" / "),
             query.refundable_only ? "仅限可取消" : "退改不限",
             query.budget_fen == null ? "无预算限制" : (query.hard_budget ? "预算上限 " : "预算偏好 ") + money(query.budget_fen)
@@ -311,7 +322,8 @@
             note(box, "缺" + names[key] + "，请补充报价。", "caution");
             return box;
         }
-        box.dataset.quoteId = item.quote.id;
+        const seller = covered ? meta.get(current).bundle : item;
+        box.dataset.quoteId = seller.quote.id;
         const select = node("select");
         select.id = key;
         select.setAttribute("aria-label", "选择" + names[key]);
@@ -319,7 +331,8 @@
             const candidate = meta.get(c)[key];
             const diff = difference(c, current);
             const label = key === "stay" ? room(candidate) : join([route(candidate), date(candidate.depart_at)]);
-            const opt = node("option", join([label, candidate.quote.source, candidate.quote.id,
+            const q = covered ? seller.quote : candidate.quote;
+            const opt = node("option", join([label, q.source, q.id,
                 c !== current && groups[groupOf(c, now)], diff]));
             opt.value = candidate.quote.id;
             opt.dataset.id = c.id;
@@ -333,7 +346,7 @@
             for (const info of roomInfo(item, meta.get(current).bundle)) note(box, info);
         } else {
             note(box, station(item), "station");
-            note(box, join([flightInfo(item), "门到门 " + minutes(current[key + "_minutes"])]));
+            note(box, join([flightInfo(item, covered), "门到门 " + minutes(current[key + "_minutes"])]));
         }
         if (!covered) {
             productCharges(box, key === "stay" ? "住宿" : names[key] + "票");
@@ -513,8 +526,13 @@
         const c = current, m = meta.get(c);
         const lines = [join([$("route").textContent, data.demo && "演示数据", $("trip").textContent]),
             "北京时间 UTC+8 · " + $("generated").textContent, groups[groupOf(c,now)] + " · " + titleOf(c),
-            "逐人托运 " + query.bags_kg.join(" / ") + " kg",
-            "去程 " + join([route(m.out), station(m.out)]), "返程 " + join([route(m.back), station(m.back)]),
+            "逐人托运需求 " + query.bags_kg.join(" / ") + " kg",
+            ...["out", "back"].map(key => {
+                const t = m[key];
+                const q = m.bundle?.quote || t?.quote;
+                return names[key] + " " + join([route(t), station(t), !m.bundle && q?.source,
+                    q?.id, t && flightInfo(t, m.bundle)]);
+            }),
             "入住 " + query.checkin + " 至 " + query.checkout + " · " + room(m.stay),
             ...(m.stay ? roomInfo(m.stay, m.bundle) : []),
             "预计到店 " + date(c.hotel_at) + " · 预计到家 " + date(c.home_at),
@@ -568,7 +586,9 @@
         box.dataset.id = c.id;
         const head = div(null, "heading");
         const tags = div(null, "badges");
-        if (badges) for (const name of badges) tags.append(tag(name));
+        if (badges) for (const name of badges) {
+            tags.append(tag(c.different_terms && name === "省钱" ? "总额最低" : name));
+        }
         if (c === current) tags.append(tag("当前选择", "blue"));
         if (!badges && c !== current) tags.append(tag(groups[state], state === "excluded" ? "warn" : ""));
         if (m.bundle) tags.append(tag(packageName(m.bundle), "blue"));

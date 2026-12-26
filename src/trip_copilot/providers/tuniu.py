@@ -321,24 +321,25 @@ async def flight_details(run, selected):
                 best.arrive_at.isoformat(),
             ),
         )
-        status = run.status["tuniu." + name]
+        key = "tuniu." + name
+        status = run.status[key] = run.status[key].model_copy()
         label = "首选" if rank == 1 else "递补"
         status.reason = " · ".join(filter(None, (label + " " + best.code, status.reason)))
-        if (
-            page
-            and status.status != "expired"
-            and any(
-                o.quote.basis == "known"
-                and o.quote.available is not None
-                and o.quote.available >= q.adults
-                and not price_product(q, o).missing
-                for o in page.offers
-            )
-        ):
-            continue
-        queues.append(queue)
-        if page and page.offers:
-            status.reason += " · 同舱含税价格或库存不足，未确认可用详情"
+        offers = page.offers if page and status.status != "expired" else ()
+        shortfalls = []
+        for offer in offers:
+            missing = price_product(q, offer).missing
+            if offer.quote.available is None:
+                missing.append("同舱库存未知")
+            elif offer.quote.available < q.adults:
+                missing.append("同舱库存不足")
+            if not missing and offer.quote.basis == "known":
+                break
+            shortfalls.extend(missing or ["缺少可核对票价"])
+        else:
+            if shortfalls:
+                status.reason += " · " + "、".join(dict.fromkeys(shortfalls))
+            queues.append(queue)
 
 
 async def collect(run: Runner):

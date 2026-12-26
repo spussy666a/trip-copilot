@@ -1,10 +1,11 @@
 """Explain package differences. Only identical, independently priced references prove savings."""
 
+import re
 from datetime import datetime
 
 from ..models import MAX_FEN, Combination, Snapshot, StayOffer
 from ..resolver import comparison_pairs, normalized, same_property, unknown_evidence
-from .pricing import price_product, yuan
+from .pricing import DIRECTION, price_product, yuan
 from .risk import check_departure, check_room, check_sale
 
 
@@ -28,10 +29,63 @@ def _room_differences(left: StayOffer, right: StayOffer) -> list[str]:
     ]
 
 
+def _ticket_clauses(terms):
+    # The bundle has one seller statement, not separate limits for each leg.
+    # Only accept whole, unambiguous clauses. Duplicate declarations need review.
+    refund, allowances, conditions = [], [], []
+    for clause in re.split(r"[;；\n]", terms or ""):
+        clause = clause.strip()
+        if match := re.fullmatch(r"免费托运行李额\s*(\d{1,2})\s*(?:公斤|kg)", clause, re.I):
+            allowances.append(int(match[1]))
+        elif match := re.fullmatch(r"购票条件[：:]\s*(.+)", clause):
+            conditions.append(match[1])
+        elif clause:
+            refund.append(clause)
+    return tuple(
+        items[0] if len(items) == 1 else None for items in (refund, allowances, conditions)
+    )
+
+
+def ticket_rights(snapshot: Snapshot) -> dict:
+    """Only explicit whole-ticket conditions can establish rights on both legs."""
+    if not snapshot.bundles:
+        return {}
+    tickets = {t.quote.id: t for t in snapshot.transports}
+    rights = {}
+    for bundle in snapshot.bundles:
+        if bundle.stay_id:
+            continue
+        q = bundle.quote
+        refund, kg, purchase = _ticket_clauses(q.terms)
+        differences = []
+        for leg in (tickets[bundle.out_id], tickets[bundle.back_id]):
+            name = DIRECTION[leg.direction]
+            if unknown_evidence(refund) or leg.quote.terms != refund:
+                differences.append(name + "退改条款")
+            if (
+                kg is None
+                or q.baggage_included is not (kg > 0)
+                or leg.quote.baggage_included != q.baggage_included
+                or leg.included_kg != kg
+            ):
+                differences.append(name + "行李")
+            if unknown_evidence(purchase) or leg.purchase_condition != purchase:
+                differences.append(name + "购票条件")
+        rights[q.id] = dict(
+            terms=refund,
+            included_kg=kg,
+            purchase_condition=purchase,
+            differences=differences,
+            comparable=not (differences or bundle.differences or bundle.includes_transfers),
+        )
+    return rights
+
+
 def compare_packages(snapshot: Snapshot, combinations: list[Combination]) -> None:
     if not snapshot.bundles:
         return
     bundles = {b.quote.id: b for b in snapshot.bundles}
+    rights = ticket_rights(snapshot)
     stays = {s.quote.id: s for s in snapshot.stays}
     tickets = {t.quote.id: t for t in snapshot.transports}
     separate = {(c.out_id, c.back_id, c.stay_id): c for c in combinations if not c.bundle_id}
@@ -63,6 +117,9 @@ def compare_packages(snapshot: Snapshot, combinations: list[Combination]) -> Non
                         continue
             c.reasons.append("缺少完全一致的独立报价，无法核对同款价差")
             continue
+        if not b.stay_id and (differences := rights[c.bundle_id]["differences"]):
+            c.reasons.append("联票与单买权益不同或待核 · " + "、".join(differences))
+            continue
         if c.group not in ("estimated", "complete") or c.group != other.group:
             continue
         out, back, stay = tickets[c.out_id], tickets[c.back_id], stays[c.stay_id]
@@ -71,12 +128,11 @@ def compare_packages(snapshot: Snapshot, combinations: list[Combination]) -> Non
         ):
             c.reasons.append("住宿权益不完整，无法核对同款价差")
             continue
-        terms = {out.quote.terms, back.quote.terms}
         if b.stay_id:
-            terms.add(stay.quote.terms)
-        if not b.quote.terms or terms != {b.quote.terms}:
-            c.reasons.append("退改条款缺失或有差异，需逐项核对")
-            continue
+            terms = {out.quote.terms, back.quote.terms, stay.quote.terms}
+            if not b.quote.terms or terms != {b.quote.terms}:
+                c.reasons.append("退改条款缺失或有差异，需逐项核对")
+                continue
         delta = other.total_fen - c.total_fen
         qualifier = "预计" if c.group == "estimated" else ""
         result = "节省" if delta > 0 else "多付" if delta < 0 else "相同"

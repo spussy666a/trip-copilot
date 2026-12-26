@@ -40,26 +40,28 @@ def _values(levels, *keys):
 
 
 def _policy(data, room, plan, day):
-    levels = (data, room, plan)
     earliest = None
-    for raw in _values(reversed(levels), "earliest", "checkInTime"):
-        try:
-            earliest = _time(raw, day)
-        except (ValueError, TypeError, OverflowError):
-            continue
-        if earliest is not None:
-            break
     deadlines = set()
     uncertain = False
-    for raw in _values(levels, "hold_until", "holdUntil"):
-        try:
-            at = _time(raw, day, hold=True, earliest=earliest)
-        except (ValueError, TypeError, OverflowError):
-            at = None
-        if at is None:
-            uncertain = True
-        else:
-            deadlines.add(at)
+    # A later room or rate may narrow check-in, but cannot redate a parent's hold.
+    for level in (data, room, plan):
+        for raw in _values((level,), "earliest", "checkInTime"):
+            try:
+                at = _time(raw, day)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if at is not None:
+                earliest = at
+                break
+        for raw in _values((level,), "hold_until", "holdUntil"):
+            try:
+                at = _time(raw, day, hold=True, earliest=earliest)
+            except (ValueError, TypeError, OverflowError):
+                at = None
+            if at is None:
+                uncertain = True
+            else:
+                deadlines.add(at)
     # Keep the strictest explicit limit even if another level claims a later hold.
     return dict(
         earliest=earliest,
@@ -110,6 +112,23 @@ def hotel_context(q):
     return None if q.hotel_top_k == DEFAULT_HOTEL_TOP_K else ("top-k", q.hotel_top_k)
 
 
+_SELLER_FIELDS = ("vendorId", "supplierId", "sellerId")
+
+
+def _seller_fields(row):
+    # Missing and blank IDs convey the same evidence, including in duplicate checks.
+    result = row.copy()
+    for key in _SELLER_FIELDS:
+        value = row.get(key)
+        if isinstance(value, str):
+            value = value.strip()
+        if value is None or value == "":
+            result.pop(key, None)
+        else:
+            result[key] = value
+    return result
+
+
 def unique_rates(page, rates, parse):
     """Decide duplicates before parsing, so even conflicting raw counts stay visible."""
     unique = {}
@@ -117,7 +136,11 @@ def unique_rates(page, rates, parse):
 
     def collect(row):
         room, plan, identity = row
-        seller = tuple(plan.get(k, room.get(k)) for k in ("vendorId", "supplierId", "sellerId"))
+        nested = plan.get("roomInfo") is room
+        room, plan = _seller_fields(room), _seller_fields(plan)
+        if nested:
+            plan["roomInfo"] = room
+        seller = tuple(plan.get(k, room.get(k)) for k in _SELLER_FIELDS)
         if any(x is not None for x in seller):
             identity = (*identity, seller)
         key = digest(identity)
@@ -241,9 +264,10 @@ async def hotel_details(run, page, tool, params, parse):
             lambda p, d, hid=hotel_id: parse(p, d, run.query, hid),
             hotel=True,
             detail=True,
-            context=("hotel-rates-v2", run.query.hotel_top_k),
+            context=("hotel-rates-v3", run.query.hotel_top_k),
         )
-        status = run.status[f"{run.provider}.{name}"]
+        key = f"{run.provider}.{name}"
+        status = run.status[key] = run.status[key].model_copy()
         conflict = detail.reason if detail and detail.skipped else ""
         status.reason = " · ".join(filter(None, (f"第 {i + 1} 家", status.reason, conflict)))
         if status.status in ("limited", "timeout", "unauthorized"):
