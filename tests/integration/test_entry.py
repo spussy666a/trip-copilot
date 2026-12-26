@@ -28,6 +28,53 @@ def test_unknown_version_and_zero_calls(monkeypatch, tmp_path):
     assert f.read_bytes() == before
 
 
+def test_key_probe_is_explicit_and_never_uses_oauth(monkeypatch, tmp_path):
+    from trip_copilot import pipeline
+
+    seen = []
+
+    def unavailable(name):
+        seen.append(name)
+        return None
+
+    def forbidden(*a, **kw):
+        pytest.fail("unexpected network")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(pipeline, "secret", unavailable)
+    monkeypatch.setattr(httpx.AsyncClient, "send", forbidden)
+    monkeypatch.setenv("TUNIU_ACCESS_TOKEN", "synthetic-oauth")
+    args = ["probe", "--provider", "tuniu", "--depart", "2099-01-08"]
+    runner = CliRunner()
+    for invalid in (["--mock"], ["--offline"], ["--return", "2099-01-09"], ["--provider", "12306"]):
+        assert runner.invoke(app, args + invalid).exit_code == 2
+    assert not seen
+    result = runner.invoke(app, args)
+    assert result.exit_code == 3 and "调用 0 次" in result.output
+    assert seen == ["TUNIU_API_KEY"] and not Path(".trip-copilot").exists()
+    monkeypatch.delenv("TUNIU_ACCESS_TOKEN")
+    monkeypatch.setenv("TUNIU_API_KEY", "synthetic-key")
+    monkeypatch.setattr(pipeline, "secret", forbidden)
+    plan = [
+        "plan",
+        "--from",
+        "上海",
+        "--to",
+        "成都",
+        "--depart",
+        "2099-01-08",
+        "--return",
+        "2099-01-09",
+        "--provider",
+        "tuniu",
+    ]
+    for flags in ([], ["--offline"]):
+        assert runner.invoke(app, plan + flags).exit_code == 3
+    assert runner.invoke(app, ["plan", "--mock"]).exit_code == 0
+    assert not Path(".trip-copilot").exists()
+
+
 def test_compatible_evidence_without_starting_vendor_tools(tmp_path):
     primary = snapshot()
     ticket = primary.transports.pop()

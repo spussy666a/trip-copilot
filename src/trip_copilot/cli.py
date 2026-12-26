@@ -1,6 +1,6 @@
 import asyncio
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import typer
@@ -16,6 +16,57 @@ app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False)
 @app.callback()
 def main():
     """国内自由行 · 独立选票和住宿，离线比较。"""
+
+
+@app.command()
+def probe(
+    provider: str = typer.Option(..., help="只选 fliggy 或 tuniu"),
+    depart: str = typer.Option(..., help="未来出发日期 YYYY-MM-DD"),
+    output: Path | None = None,
+):
+    """单向实查上海至成都。仅查去程航班和 G 字头列车，最多两次，不重试。"""
+    from .pipeline import probe as search
+    from .report import render
+
+    try:
+        day = date.fromisoformat(depart)
+        if provider not in ("fliggy", "tuniu") or not datetime.now(CN).date() < day < date.max:
+            raise ValueError
+        target = output or DEFAULT_OUTPUT / datetime.now(CN).strftime("probe-%Y%m%d-%H%M%S-%f.html")
+        if target.suffix.lower() != ".html" or target.exists() or target.is_symlink():
+            raise ValueError
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError):
+        typer.echo("请指定 fliggy 或 tuniu、未来日期和新的 .html 文件", err=True)
+        raise typer.Exit(2)
+    try:
+        report = asyncio.run(search(provider, day))
+        if report is None:
+            typer.echo("本机未检测到 TUNIU_API_KEY，调用 0 次，配置后无需重启即可重试。")
+            raise typer.Exit(3)
+        if provider == "tuniu":
+            typer.echo("已检测到 TUNIU_API_KEY")
+        for label, status in report.provider_status.items():
+            calls = status.calls if status.calls is not None else "未确认"
+            count = status.upstream_count if status.upstream_count is not None else "未知"
+            typer.echo(f"{label} · {status.status} · 调用 {calls} · 返回 {count} · {status.reason}")
+        html = render(report)
+        with target.open("x", encoding="utf-8", newline="\n") as file:
+            file.write(html)
+    except typer.Exit:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        typer.echo("单向查询或报告写入失败，未重试", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"已写入离线工作台 · {len(report.transports)} 条单项候选")
+    if output is None:
+        typer.echo(str(target))
+    if len(report.provider_status) != 2 or any(
+        s.status not in ("ok", "partial", "empty") for s in report.provider_status.values()
+    ):
+        raise typer.Exit(1)
+    if not report.transports:
+        raise typer.Exit(3)
 
 
 @app.command()

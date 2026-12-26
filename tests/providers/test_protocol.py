@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from contextlib import suppress
+from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
@@ -142,6 +143,7 @@ async def test_node_argv(monkeypatch):
     }
     fake = dict.fromkeys(
         [
+            "TUNIU_API_KEY",
             "TUNIU_ACCESS_TOKEN",
             "ROLLINGGO_API_KEY",
             "TRIP_AMAP_KEY",
@@ -204,6 +206,58 @@ async def test_node_argv(monkeypatch):
         with pytest.raises(ValueError):
             await client.call(tool, args)
     assert len(cmds) == 1 and probes == [["node", "-v"]]
+
+
+def test_verified_tools_and_explicit_priority(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(os, "environ", {})
+    tools = tmp_path / ".trip-copilot/tools"
+    node = tools / "node22" / ("node.exe" if os.name == "nt" else "bin/node")
+    entry = tools / fliggy.FLIGGY_BUNDLE
+    explicit = (tmp_path / "node.exe", tmp_path / "verified.cjs")
+    for path in (node, entry, *explicit):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o700)
+    checks = []
+
+    def version(path):
+        checks.append(path)
+        return "Node v22.24.0"
+
+    monkeypatch.setattr(fliggy, "check_node_runtime", version)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    assert fliggy.installed().command == (str(node), str(entry))
+    monkeypatch.setenv("FLIGGY_NODE_PATH", str(explicit[0]))
+    monkeypatch.setenv("FLIGGY_CLI_PATH", str(explicit[1]))
+    assert fliggy.installed().command == tuple(map(str, explicit))
+    assert checks == [str(node), str(explicit[0])]
+
+
+@pytest.mark.parametrize("bad", ["missing", "relative", "shim", "node", "v24"])
+async def test_installed_fails_closed(tmp_path, monkeypatch, bad):
+    node, entry = tmp_path / "node.exe", tmp_path / "verified.cjs"
+    node.touch(mode=0o700)
+    entry.touch()
+    monkeypatch.setattr(
+        os, "environ", {"FLIGGY_NODE_PATH": str(node), "FLIGGY_CLI_PATH": str(entry)}
+    )
+    monkeypatch.setattr(shutil, "which", lambda *_: pytest.fail("unexpected fallback"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", lambda *_a, **_k: pytest.fail("launch"))
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v24.19.0")
+    if bad == "node":
+        node.unlink()
+    if bad == "relative":
+        monkeypatch.setenv("FLIGGY_NODE_PATH", "node.exe")
+    if bad == "missing":
+        entry.unlink()
+    if bad == "shim":
+        shim = tmp_path / "flyai.cmd"
+        shim.touch()
+        monkeypatch.setenv("FLIGGY_CLI_PATH", str(shim))
+    with pytest.raises(base.QueryFailure) as err:
+        await fliggy.installed().call("search-train", {})
+    assert "FLIGGY_" in str(err.value) and str(tmp_path) not in str(err.value)
+    assert ("不兼容" in str(err.value)) == (bad == "v24")
 
 
 @pytest.mark.parametrize("version", ["v24.19.0", "v22.24.0", "bad"])

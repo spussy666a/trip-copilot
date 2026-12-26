@@ -124,12 +124,14 @@ def flights(page, data, q, direction, selected=None):
         )
 
 
-def trains(page, data, q, direction):
+def trains(page, data, q, direction, *, g_only=False):
     if data["successCode"] is not True:
         raise ValueError
 
     def parse(item):
         code = item["trainNum"]
+        if g_only and not re.fullmatch(r"G[0-9]+", code):
+            return
         if not code.startswith(("G", "D", "C")) or item.get("trainType") in (
             "transfer",
             "中转",
@@ -340,6 +342,31 @@ async def flight_details(run, selected):
             if shortfalls:
                 status.reason += " · " + "、".join(dict.fromkeys(shortfalls))
             queues.append(queue)
+
+
+async def probe(run: Runner):
+    """Exactly one first-page request per mode, stopping on the first failure."""
+    q = run.query
+    args = {
+        "departureCityName": q.origin,
+        "arrivalCityName": q.destination,
+        "departureDate": str(q.depart),
+    }
+
+    def parse(page, data):
+        page.upstream_count = len(rows(data, "data"))
+        page.possibly_truncated = (count(data.get("totalPageNum")) or 0) > 1
+        if mode == "flight":
+            flights(page, data, q, "out")
+        else:
+            trains(page, data, q, "out", g_only=True)
+        if page.possibly_truncated:
+            page.reason = "仅查首页，可能截断"
+
+    for mode, tool in (("flight", "searchLowestPriceFlight"), ("rail", "searchLowestPriceTrain")):
+        page = await run.request(f"{mode}.out", tool, args, parse)
+        if page is None or run.status[f"tuniu.{mode}.out"].status in ("invalid", "expired"):
+            break
 
 
 async def collect(run: Runner):

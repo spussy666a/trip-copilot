@@ -26,6 +26,7 @@ from .mcp import Limited
 
 SEARCH_SECONDS = 8
 TOTAL_SECONDS = 13
+PROBE_SECONDS = 20
 PARSE_ERRORS = (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
 
 
@@ -156,8 +157,19 @@ class Page(Record):
 
 class Runner:
     def __init__(
-        self, provider: str, query: TripQuery, cache: Cache, offline: bool, call, started: float
+        self,
+        provider: str,
+        query: TripQuery,
+        cache: Cache | None,
+        offline: bool,
+        call,
+        started: float,
+        *,
+        probe: bool = False,
     ):
+        if probe and (offline or cache is not None):
+            raise ValueError("单向实查禁止混入缓存")
+        self.probe = probe
         self.provider = provider
         self.allowed: set[str] | None = None
         self.query = query
@@ -181,7 +193,7 @@ class Runner:
                 raise Limited(until=datetime.fromtimestamp(retry, CN))
 
     async def _fetch(self, tool, args, deadline, status):
-        for trial in range(2):
+        for trial in range(1 if self.probe else 2):
             if monotonic() >= deadline:
                 raise TimeoutError
             self._reserve()
@@ -199,7 +211,7 @@ class Runner:
                     504,
                 ):
                     raise
-                if trial or deadline - monotonic() < 1:
+                if self.probe or trial or deadline - monotonic() < 1:
                     raise
 
     async def request(
@@ -215,11 +227,16 @@ class Runner:
         track_launch=False,
         upstream_window=None,
     ) -> Page | None:
+        if self.probe:
+            # Enforce order and the two-call ceiling even if an adapter adds a fallback.
+            sequence = ("flight.out", "rail.out")
+            if len(self.status) >= len(sequence) or name != sequence[len(self.status)]:
+                raise ValueError("单向实查不允许追加请求")
         if self.allowed is not None and name.partition(".")[0] not in self.allowed:
             return None
         key = digest(self.query_key, name, tool, args, context)
         label = self.provider + "." + name
-        cached = self.cache.read(key)
+        cached = self.cache.read(key) if self.cache else None
         if cached:
             try:
                 page = Page.model_validate_json(cached)
@@ -249,6 +266,8 @@ class Runner:
             )
             return None
         deadline = self.started + (TOTAL_SECONDS if detail else SEARCH_SECONDS)
+        if self.probe:
+            deadline = monotonic() + PROBE_SECONDS
         status = ProviderStatus(status="error", attempts=0 if track_launch else None)
         self.status[label] = status
         try:
@@ -263,7 +282,7 @@ class Runner:
             final.calls = status.calls
             final.attempts = status.attempts
             self.status[label] = final
-            if final.status not in ("invalid", "expired"):
+            if self.cache and final.status not in ("invalid", "expired"):
                 self.cache.queue(key, page.model_dump_json())
             self.offers.extend(page.offers)
             return page
@@ -295,8 +314,12 @@ class Runner:
             status.status = "invalid"
             status.reason = "响应格式不符，未采用"
         except QueryFailure as exc:
-            status.reason = str(exc)
+            status.reason = str(exc) if self.provider == "fliggy" else "供应商查询失败"
         except (httpx.HTTPError, RuntimeError):
             status.reason = "供应商查询失败"
+        except Exception:
+            if not self.probe:
+                raise
+            status.reason = "单向查询异常，已停止"
         status.upstream_window = upstream_window if status.calls else None
         return None

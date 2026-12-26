@@ -149,6 +149,24 @@ def test_fliggy_fares_quantity_and_arrival_identity(snapshot):
     assert p.offers[-1].quote.reference_quantity == 2 and p.offers[-1].quote.available is None
 
 
+def test_fliggy_seat_quantity_is_only_a_hint(snapshot):
+    q = snapshot.query
+    items = []
+    for seat, quantity in (("一等座", "0"), ("二等座", 7), ("商务座", "有")):
+        item = fly_item(str(q.depart), "rail")
+        item.update(adultPrice=None, ticketPrice="¥7xx", quantity=88)
+        item["journeys"][0]["segments"][0].update(seatClassName=seat, quantity=quantity)
+        items.append(item)
+    p = page()
+    fliggy.parse_travel(p, {"data": {"itemList": items, "hasMore": True}}, q, "rail", "out")
+    assert p.upstream_count == 3 and p.possibly_truncated
+    assert [o.quote.reference_quantity for o in p.offers] == [0, 7, None]
+    assert [o.seat for o in p.offers] == ["一等座", "二等座", "商务座"]
+    for offer in p.offers:
+        assert offer.quote.raw_price == "¥7xx" and offer.quote.amount_fen is None
+        assert offer.quote.available is None and offer.quote.basis == "lead"
+
+
 def tn_flight(day):
     return {
         "flightNumber": "TC1234",

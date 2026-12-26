@@ -1,11 +1,49 @@
 """One validation boundary and one deadline for all optional queries."""
 
 import asyncio
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
+from time import monotonic
 
-from .config import channels
-from .models import CN, ProviderStatus, Snapshot, TripReportPayload
+from .config import channels, secret
+from .models import CN, ProviderStatus, Snapshot, TripQuery, TripReportPayload
+
+
+async def probe(provider: str, depart: date) -> TripReportPayload | None:
+    """Single-source live search. No input data, cache, return leg or hotel."""
+    from .engine.combine import build_report
+    from .providers import fliggy, mcp, tuniu
+    from .providers.base import Runner
+    from .resolver import merge
+
+    if provider not in ("fliggy", "tuniu") or depart <= datetime.now(CN).date():
+        raise ValueError("单向实查仅允许未来日期和指定来源")
+    # v2 needs a return date even for a report containing only outbound offers.
+    query = TripQuery(
+        origin="上海", destination="成都", depart=depart, return_date=depart + timedelta(days=1)
+    )
+    if provider == "tuniu":
+        key = secret("TUNIU_API_KEY")
+        if not key:
+            return None
+        call = partial(mcp.tuniu_search, api_key=key)
+        collect = tuniu.probe
+    else:
+        call = fliggy.installed()
+        collect = fliggy.collect
+    run = Runner(provider, query, None, False, call, monotonic(), probe=True)
+    run.allowed = {"flight", "rail"}
+    await collect(run)
+    snapshot = Snapshot(query=query, provider_status=run.status)
+    merge(snapshot, run.offers)
+    report = build_report(snapshot, datetime.now(CN))
+    report.requested_sources = [f"{provider}.flight", f"{provider}.rail"]
+    report.issues = [
+        "单向实查上海至成都，仅查去程航班和 G 字头列车首页。返程与住宿日期为格式占位，未查询。",
+        "请展开单项候选。票价和各席余量仅供参考，未核实全团同价库存。",
+    ]
+    return report
 
 
 async def generate(

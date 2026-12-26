@@ -11,6 +11,43 @@ uv run trip-copilot plan --input outputs/my-trip.json --provider fliggy --offlin
 
 后一条仅检查本机对应缓存。无候选时报告会列出原因。建议用不同 `--cache-dir` 分离测试、生产数据，受限账号的限额库必须共用。打开 HTML 不会调用供应商。
 
+## 单向交通实查
+
+在项目根目录运行。日期换成未来且在售的日期。两个命令独立，按授权只运行需要的一个。默认在 `outputs/` 生成带时间戳的离线 HTML，也可用 `--output` 指定新的 HTML 文件。
+
+```sh
+uv run trip-copilot probe --provider fliggy --depart 2026-12-30
+uv run trip-copilot probe --provider tuniu --depart 2026-12-30
+```
+
+固定上海至成都，先航班、再列车，每类最多一次。只查首页，本地仅保留 G 字头直达列车。没有 G 车次不代表全天无车。实查不使用输入文件、演示或报价缓存，不重试、不翻页、不查详情、返程、住宿、接驳或其它来源，不发起组合预订、下单或支付。每次查询有 20 秒上限。首个请求被拒、超时或失败就停止。返回值 0 表示获得候选，1 表示失败或受限，2 表示参数或目标路径无效，3 表示缺少 Key 或无候选。查看来源状态及「查看单项候选与余量」。v2 工作台要求返程和住宿日期，自动用次日作返程占位，单向报告没有往返排名。
+
+### 飞猪
+
+使用已审核的 Node 22 和 FlyAI 1.0.16，无需个人 Key。显式指定两个现有文件的绝对路径优先，路径错误或 Node 主版本不符时停止。以下 PowerShell 例子假定本地已将可信工具放在对应位置，仅设置当前终端的非敏感路径。
+
+```powershell
+$env:FLIGGY_NODE_PATH = (Resolve-Path .cache/live/node.exe).Path
+$env:FLIGGY_CLI_PATH = (Resolve-Path .cache/live/node_modules/@fly-ai/flyai-cli/dist/flyai-bundle.cjs).Path
+uv run trip-copilot probe --provider fliggy --depart 2026-12-30
+```
+
+未指定时先查用户目录下的 `.trip-copilot/tools/node22/node.exe`（非 Windows 用 `node22/bin/node`）与 `.trip-copilot/tools/node_modules/@fly-ai/flyai-cli/dist/flyai-bundle.cjs`。其后尝试受信 PATH 中的 `node22`、`node`，CLI 还查 Windows 用户 npm 目录和 `flyai` 对应的 JS 入口。无需更改全局 PATH。只启动 Node 及本地 JS，不执行 npm、shell 或安装脚本。子进程仅继承必要系统变量，不传渠道凭据。只有成功退出且上游状态正常才采纳结果。
+
+航班数字 `ticketPrice` 为每人参考价。列车分席别读取 `segment.quantity` 作为参考余量，不据此承诺全团能按同价购买。掩码保留原串，缺价或掩码不折算为零。上游返回至少十项或明确有后页时，报告提示可能截断。
+
+### 途牛
+
+[官方安装与配置](https://open.tuniu.com/mcp/docs/apidoc/cli/install.html)说明强制 Key 模式使用 `TUNIU_AUTH_TYPE=apiKey` 和 `TUNIU_API_KEY`。[CLI 使用指南](https://open.tuniu.com/mcp/docs/apidoc/cli/usage.html)对应 `tuniu call flight searchLowestPriceFlight` 和 `tuniu call train searchLowestPriceTrain`。按[机票](https://open.tuniu.com/mcp/docs/apidoc/mcp/flightMCP.html)和[列车](https://open.tuniu.com/mcp/docs/apidoc/mcp/trainMCP.html)的首次查询契约，仅传 `departureCityName`、`arrivalCityName`、`departureDate`。列车文档没有按车次前缀查询的参数。
+
+直接使用[官方 npm 发布包 tuniu-cli 1.1.4](https://registry.npmjs.org/tuniu-cli/-/tuniu-cli-1.1.4.tgz) 的公开生产契约，可在包内 `dist/index.js` 的 `DEFAULT_CONFIG.profiles.production.servers`、`getHeaders`、`buildRequestHeaders` 和 `sendRequestInternal` 核对。向 `https://openapi.tuniu.cn/hybrid/mcp/flight` 或同主机的 `/hybrid/mcp/train` 发送单个 HTTPS POST，使用 `apiKey` 头、协议版本 `2024-11-05` 和 JSON-RPC `tools/call`。保持 TLS 校验，不跟随重定向，不使用代理环境、动态发现、调试、初始化或会话重试。不安装或执行途牛 CLI，避免 postinstall 注册技能和 CLI 内部补发请求。CLI 的 JSON 成功封装用 `success/result`，失败用 `success/error` 并返回非零退出码（如 105 超时、108 缺 Key、109 鉴权失败）。本项目直接检查 HTTP、RPC、工具错误与业务 `successCode`，不依赖 CLI 退出码。
+
+只有显式 `probe --provider tuniu` 才查找 `TUNIU_API_KEY`。缺失时零请求，填写后无需重启 Orca 即可再次执行该命令。普通 `plan --provider tuniu` 仍使用独立的[OAuth](https://open.tuniu.com/mcp/docs/guide/mcp-auth.html) 进程变量 `TUNIU_ACCESS_TOKEN`。API Key 不作 Bearer，两种模式不混发、不自动回退。不要把 Key 放进命令、URL、仓库、日志、截图或附件。
+
+凭据读取函数只允许 `TUNIU_API_KEY`、`TUNIU_ACCESS_TOKEN`、`ROLLINGGO_API_KEY`、`TRIP_AMAP_KEY`。每次只取请求的名称，按当前进程、Windows 当前用户注册表 `HKCU\Environment`、仓库外已有的 `%USERPROFILE%\.trip-copilot\secrets.env` 顺序读取。文件为 UTF-8，每行 `KEY=VALUE`，不加引号，不执行或展开内容。限制文件仅本人可读。已有进程值优先，不缓存值或缺失结果。离线与演示不查询凭据。普通规划保留原有渠道的进程环境入口。
+
+实查与普通规划共用下述原子配额。每次发送前单独预占，含失败每 60 秒最多 5 次、24 小时最多 50 次。剩一次仅发航班。401、403 或 429 立即停止，429 按服务端期限暂停。只记录额度，不保存实查原始响应或报价缓存。首页候选、参考余量和票税均需在渠道核实。
+
 ## 启用条件
 
 可只打开一个品类。例 `--provider tuniu.flight` 只查航班，`--provider fliggy.rail` 只查铁路，`--provider rollinggo.hotel` 只查住宿。飞猪和途牛支持 flight、rail、hotel，RollingGo 只支持 hotel。只写来源名会启用该来源所有支持的品类，仍受输入的交通方式限制。途牛先查两向交通，再按余量对每向一条低价航班取舱位，最后才查酒店。多品类可能耗尽一个时间窗的额度，需单独核对时建议只打开目标品类。住宿默认读取搜索首家门店的详情。在线查价没有通过实价验收，不能保证命中。
@@ -28,7 +65,7 @@ uv run trip-copilot plan --input outputs/my-trip.json --provider fliggy --offlin
 
 根据[途牛限额](https://open.tuniu.com/mcp/docs/guide/ratelimit.html)按账号预占额度。滚动 60 秒内最多 5 次、24 小时内最多 50 次，失败重试同样计入。计数保存在用户目录的 `.trip-copilot/`，与查询缓存分开。同账号多个凭据共用相同的 `TUNIU_ACCOUNT_ALIAS`，缺省共用 default。不同机器或其它应用也可能占用额度，需遵守服务端返回的限制。不得为绕过限额切换账号别名或清理计数。缓存命中保留原采集时间。只允许查询类工具，关闭支付、订单、锁价、套餐会话和个人账号操作。
 
-飞猪需 Node 及 `flyai` 可执行入口，亦可通过 `FLIGGY_CLI_PATH` 指定已审核的本地 JS 入口。没有安装或授权就保留手填。交通缓存 5 分钟，住宿 10 分钟，更早的供应商截止优先。不要把线上缓存放进版本库。报告的「已知」指输入有明确金额，不保证当前仍可订。离线查看只重排已保存的组合。
+没有安装或授权就保留手填。普通规划交通缓存 5 分钟，住宿 10 分钟，更早的供应商截止优先。不要把线上缓存放进版本库。报告的「已知」指输入有明确金额，不保证当前仍可订。离线查看只重排已保存的组合。
 
 ## 其它来源的本地兼容入口
 
