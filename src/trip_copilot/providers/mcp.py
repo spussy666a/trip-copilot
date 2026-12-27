@@ -20,6 +20,7 @@ SERVICES = {
     "rollinggo": {"searchHotels": "hotel", "getHotelDetail": "hotel"},
 }
 VERSION = "2025-06-18"
+_HTTP_STATUS = re.compile(r"\bhttp(?:/\d[.\d]*)?(?: status(?: code)?)?[ :=]+(401|403|429)\b", re.I)
 
 
 class Limited(Exception):
@@ -55,6 +56,10 @@ def _raise_code(code):
     raise RuntimeError("供应商拒绝查询")
 
 
+def _reject_constant(_):
+    raise ValueError
+
+
 def check_error(data):
     # Structured errors win. IDs, prices, timing fields and arbitrary metadata are not messages.
     objects = [data, data.get("data"), data.get("structuredContent")]
@@ -68,11 +73,13 @@ def check_error(data):
         text = text.strip()
         if text.startswith(("{", "[")):
             try:
-                parsed = json.loads(text)
+                parsed = json.loads(text, parse_constant=_reject_constant)
             except (ValueError, RecursionError):
-                # Keep tagged plain errors such as "[upstream] HTTP 403".
-                if re.match(r"\[[\w .:-]+\]\s", text):
-                    plain.append(text)
+                # Only the HTTP status immediately after a tool or date tag is evidence.
+                tag = re.match(r"\[((?:[^\W\d]|/|\d{4}-)[\w ./+:-]*)\][ \t]*", text)
+                if tag and tag[1].strip() not in ("true", "false", "null", "NaN", "Infinity"):
+                    if status := _HTTP_STATUS.match(text, tag.end()):
+                        plain.append(status[0])
                 continue
             if isinstance(parsed, dict):
                 objects.append(parsed)
@@ -94,7 +101,7 @@ def check_error(data):
             _raise_code(match[1])
         messages.append(text)
     msg = "\n".join(messages).lower()
-    if match := re.search(r"\bhttp(?:/\d[.\d]*)?(?: status(?: code)?)?[ :=]+(401|403|429)\b", msg):
+    if match := _HTTP_STATUS.search(msg):
         _raise_code(match[1])
     if any(
         x in msg

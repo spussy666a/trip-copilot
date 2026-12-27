@@ -527,10 +527,31 @@ async def test_probe_classifies_only_error_evidence(monkeypatch, layer, fields, 
         ('{"requestId":"HTTP 401","price":429,"elapsed":403}', "error"),
         ('{"requestId":"HTTP 403","price":401,"elapsed":429}', "error"),
         ('{"code":429,', "error"),
+        ('{"code":429,"elapsed":NaN}', "error"),
+        ('{"code":429,"elapsed":Infinity}', "error"),
+        ('{"code":429,"elapsed":-Infinity}', "error"),
         ('{"requestId":"HTTP 429",', "error"),
         ('[{"requestId":"HTTP 403"}]', "error"),
+        ('["HTTP 429 Too Many Requests"]', "error"),
+        ('[{"code":429}] HTTP 401', "error"),
+        ('{"tag":"[tools/call] HTTP 429"', "error"),
         ("HTTP 429 Too Many Requests", "limited"),
         ("[upstream] HTTP 403 Forbidden", "unauthorized"),
+        ("[tools/call] HTTP 429 Too Many Requests", "limited"),
+        ("[upstream]HTTP 429", "limited"),
+        ("[2026-12-27T05:00:00+08:00] HTTP 401 Unauthorized", "unauthorized"),
+        ("[2026-12-27T05:00:00+08:00]HTTP 403 Forbidden", "unauthorized"),
+        ("[tools/call] requestId=429", "error"),
+        ("[upstream] 票价 429 元", "error"),
+        ("[tools/call] elapsed=403", "error"),
+        ("[upstream] busy", "error"),
+        ("[HTTP 429] failed", "error"),
+        ("[upstream] requestId=HTTP 429", "error"),
+        ("[upstream] too many requests", "error"),
+        ("[upstream] HTTP 4290 Too Many Requests", "error"),
+        ("[upstream] HTTP 403x Unauthorized", "error"),
+        ("[upstream] HTTP 500 details: HTTP 429", "error"),
+        ("[429] HTTP 401", "error"),
     ],
 )
 async def test_probe_tool_error_text(monkeypatch, text, expected):
@@ -556,6 +577,7 @@ async def test_probe_tool_error_text(monkeypatch, text, expected):
     second = (await pipeline.probe("tuniu", DAY)).provider_status["tuniu.flight.out"]
     allowed = int(expected != "limited")
     assert second.status == expected and second.calls == allowed
+    assert second.retry_at == first.retry_at
     assert calls == ["searchLowestPriceFlight"] * (1 + allowed)
     assert quota_count() == 1 + allowed and pauses() == saved
 
