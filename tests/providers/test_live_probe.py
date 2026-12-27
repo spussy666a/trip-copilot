@@ -552,6 +552,27 @@ async def test_probe_classifies_only_error_evidence(monkeypatch, layer, fields, 
         ("[upstream] HTTP 403x Unauthorized", "error"),
         ("[upstream] HTTP 500 details: HTTP 429", "error"),
         ("[429] HTTP 401", "error"),
+        *[
+            (f"[upstream]{space}HTTP {code}", "limited" if code == 429 else "unauthorized")
+            for space in ("\n", "\r\n", "\u3000", "\u00a0")
+            for code in (429, 401, 403)
+        ],
+        ("[tools/call]\tHTTP 429", "limited"),
+        ("[tools/call][upstream]HTTP 401", "unauthorized"),
+        ("[2026-12-27T05:00:00+08:00]\r\n\u3000[tools/call]\t \n\u00a0HTTP 429", "limited"),
+        ("[upstream] \t[tools/call]\u00a0\n[source]HTTP 403", "unauthorized"),
+        ("[upstream]\nrequestId=429", "error"),
+        ("[upstream] note\nHTTP 429", "error"),
+        ("[tools/call]\u3000票价 429", "error"),
+        ("[tools/call]\u3000price=429", "error"),
+        ("[upstream]\r\nelapsed=403", "error"),
+        ("[upstream]\r\n耗时 403", "error"),
+        ("[tools/call]\r\n\u3000[upstream]\u00a0note\nHTTP 429", "error"),
+        ("[tools/call]\n[HTTP 429]\tbusy", "error"),
+        ("[upstream]\n[null] HTTP 401", "error"),
+        ("[upstream]\n[tools/call]\u3000HTTP 4290", "error"),
+        ("[upstream]\r\nHTTP 403x", "error"),
+        ('{"code":429}', "limited"),
     ],
 )
 async def test_probe_tool_error_text(monkeypatch, text, expected):

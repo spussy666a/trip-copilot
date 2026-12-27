@@ -20,6 +20,7 @@ SERVICES = {
     "rollinggo": {"searchHotels": "hotel", "getHotelDetail": "hotel"},
 }
 VERSION = "2025-06-18"
+_ERROR_TAG = re.compile(r"\[((?:[^\W\d]|/|\d{4}-)[\w ./+:-]*)\]\s*")
 _HTTP_STATUS = re.compile(r"\bhttp(?:/\d[.\d]*)?(?: status(?: code)?)?[ :=]+(401|403|429)\b", re.I)
 
 
@@ -75,11 +76,14 @@ def check_error(data):
             try:
                 parsed = json.loads(text, parse_constant=_reject_constant)
             except (ValueError, RecursionError):
-                # Only the HTTP status immediately after a tool or date tag is evidence.
-                tag = re.match(r"\[((?:[^\W\d]|/|\d{4}-)[\w ./+:-]*)\][ \t]*", text)
-                if tag and tag[1].strip() not in ("true", "false", "null", "NaN", "Infinity"):
-                    if status := _HTTP_STATUS.match(text, tag.end()):
-                        plain.append(status[0])
+                # Only accept an HTTP status immediately after the leading tags.
+                pos = 0
+                while tag := _ERROR_TAG.match(text, pos):
+                    if tag[1].strip() in ("true", "false", "null", "NaN", "Infinity"):
+                        break
+                    pos = tag.end()
+                if pos and (status := _HTTP_STATUS.match(text, pos)):
+                    plain.append(status[0])
                 continue
             if isinstance(parsed, dict):
                 objects.append(parsed)
