@@ -28,7 +28,7 @@ from .pricing import (
     price_transfer,
     reference_summary,
 )
-from .ranking import budget_picks, recommend
+from .ranking import budget_picks, comparison_price, protected_choices, recommend
 from .risk import (
     Journey,
     Risk,
@@ -254,16 +254,16 @@ class _Builder:
             self.routes[key] = Route(leg, bill)
         return self.routes[key]
 
-    def _connection(self, out_id, back_id, stay_id, out, back):
-        arrived = out.end_at or self.transports[out_id].arrive_at
-        leaves = back.start_at or self.transports[back_id].depart_at
+    def _connection(self, stay_id, out, back):
+        arrived, leaves = out.earliest_end, back.latest_start
         earliest = self.stays[stay_id].earliest if stay_id else None
-        if arrived < leaves and (not earliest or earliest < leaves):
-            return ()
+        # Equal bounds with a missing transfer are inconclusive. With both endpoints
+        # measured, the original strict rule still requires a positive stay.
+        measured = out.end_at is not None and back.start_at is not None
         errors = []
-        if arrived >= leaves:
+        if arrived > leaves or (arrived == leaves and measured):
             errors.append("去程抵达与返程出发时间冲突")
-        if earliest and earliest >= leaves:
+        if earliest and (earliest > leaves or (earliest == leaves and back.start_at)):
             errors.append("最早入住时间不早于返程动身时间")
         return errors
 
@@ -294,7 +294,7 @@ class _Builder:
         out, back = outbound and outbound.journey, inbound and inbound.journey
         if out and back:
             risk.warnings.extend(station_changes(self.transports[out_id], self.transports[back_id]))
-            risk.excluded.extend(self._connection(out_id, back_id, stay_id, out, back))
+            risk.excluded.extend(self._connection(stay_id, out, back))
         charges = []
         known = estimates = 0
         has_estimates = False
@@ -380,7 +380,7 @@ class _Builder:
             if route and route.journey.risk.excluded:
                 return route.journey.risk.excluded[0]
         if out and back:
-            for reason in self._connection(out_id, back_id, stay_id, out.journey, back.journey):
+            for reason in self._connection(stay_id, out.journey, back.journey):
                 return reason
         if self.query.hard_budget:
             bills = [s.bill for s in sales]
@@ -790,9 +790,29 @@ class _Builder:
         if outgoing or returning or (rooms and not tickets):
             results.extend(self._separate(outgoing, returning, rooms))
         results.extend(self._bundled(tickets + packages, rooms))
+        if not self.snapshot.legacy:
+            pricing = BudgetPricing(self.snapshot, self.now)
+            for c in results:
+                c.budget = pricing.bill(c)
         if len(results) > 4000:
             self.issues.append(f"独立方案与联票套餐共 {len(results)} 组，按可行性和费用截断至 4000 组")
-            results.sort(key=lambda c: (_tier(c, self.now), c.total_fen is None, c.total_fen, c.id))
+            keep = protected_choices(results, self.query.time_weight, self.query.budget_fen)
+
+            def priority(c):
+                main = comparison_price(c)
+                low = comparison_price(c, low=True)
+                return (
+                    c.id not in keep,
+                    main is None,
+                    _tier(c, self.now),
+                    main,
+                    low,
+                    c.total_fen is None,
+                    c.total_fen,
+                    c.id,
+                )
+
+            results.sort(key=priority)
             del results[4000:]
         if not results:
             self.issues.append("没有可展示的独立报价、联票或套餐")
@@ -807,10 +827,6 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
     """Compute once per sale and per transport/room pair, then join by stable IDs."""
     builder = _Builder(snapshot, now)
     combinations = builder.generate()
-    if not snapshot.legacy:
-        pricing = BudgetPricing(snapshot, now)
-        for c in combinations:
-            c.budget = pricing.bill(c)
     compare_packages(snapshot, combinations)
     recommended = recommend(combinations, snapshot.query.time_weight)
     picks = budget_picks(combinations, snapshot.query.time_weight, snapshot.query.budget_fen)

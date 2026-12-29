@@ -117,6 +117,7 @@ _PUBLIC = {
             "window": True,
             "breakfasts": True,
             "refundable": True,
+            "cancellation_conflict": True,
             "cancel_by": True,
             "confirmed": True,
             "earliest": True,

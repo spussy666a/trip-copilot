@@ -1025,3 +1025,242 @@ for (const width of [1440,390]){
 })().catch(e=>{console.error(e.stack);process.exitCode=1});
 """
     subprocess.run([NODE, "-e", program, str(page)], check=True, timeout=120)
+
+
+REVIEW_CASES = (
+    "hotel",
+    "free",
+    "unknown",
+    "mixed",
+    "over",
+    "expired",
+    "tax",
+    "bags",
+    "missing",
+    "refund-valid",
+    "refund-conflict",
+    "refund-unknown",
+    "refund-package",
+    "sources",
+    "limited",
+)
+
+
+def review_page(case):
+    from trip_copilot.models import Bundle
+
+    s = read_snapshot(FIXTURE, {})
+    now = datetime(2026, 12, 23, 10, tzinfo=CN)
+    for t in s.transfers:
+        t.estimated = False
+    room = s.stays[0]
+    if case in ("free", "hotel", "unknown"):
+        room.quote.amount_fen = 0
+        if case != "hotel":
+            for t in s.transports:
+                t.quote.amount_fen = t.quote.baggage_fen = 0
+            for transfer in s.transfers:
+                transfer.amount_fen = 0
+        if case == "unknown":
+            s.transports[0].quote.basis = "lead"
+    if case in ("mixed", "over"):
+        s.query.budget_fen = 300000
+        if case == "mixed":
+            lead = s.transports[0].model_copy(deep=True)
+            lead.quote.id, lead.quote.basis, lead.quote.amount_fen = "lead", "lead", 35000
+            s.transports.append(lead)
+    if case.startswith("refund-"):
+        s.query.refundable_only = True
+        room.cancellation_conflict = case == "refund-conflict"
+        if case == "refund-unknown":
+            room.refundable = None
+        if case == "refund-package":
+            room.separate = False
+            s.bundles = [
+                Bundle(
+                    quote=room.quote.model_copy(update=dict(id="p", unit="group")),
+                    out_id="out1",
+                    back_id="back1",
+                    stay_id="stay1",
+                    stay_confirmed=True,
+                )
+            ]
+    if case in ("expired", "tax"):
+        s.query.bags_kg = [0, 0]
+        s.query.budget_fen = 217000 if case == "tax" else 400000
+        s.transfers.clear()
+        for item in (*s.transports, room):
+            q = item.quote
+            q.basis, q.tax_included, q.available, q.amount_fen = "lead", None, None, 40000
+        room.quote.amount_fen, room.quote.unit = 29700, "unknown"
+        if case == "expired":
+            room.quote.expires_at = datetime(2027, 1, 1, tzinfo=CN)
+        else:
+            room.quote.tax_included, room.quote.tax_fen = False, 2000
+    if case in ("bags", "missing"):
+        s.transfers.clear()
+        if case == "missing":
+            s.transports[1].quote.baggage_included = False
+    if case in ("sources", "limited"):
+        names = ["flight.out", "flight.back", "rail.out", "rail.back", "hotel"]
+        s.provider_status = {
+            "fliggy." + name: ProviderStatus(status="ok", calls=1) for name in names
+        }
+        for name in ("rollinggo", "tuniu", "amap"):
+            s.provider_status[name] = ProviderStatus(status="disabled")
+        if case == "limited":
+            s.provider_status["fliggy.rail.back"].status = "limited"
+    return build_report(s, now)
+
+
+@pytest.fixture(scope="module")
+def review_dom(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("review")
+    for case in REVIEW_CASES:
+        (folder / f"{case}.html").write_text(render(review_page(case)), encoding="utf8")
+    program = r"""
+const fs=require("node:fs"),path=require("node:path"),{pathToFileURL}=require("node:url");
+const {chromium}=require("playwright-core"),dir=process.argv[1];
+(async()=>{
+ const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,
+    args:["--disable-background-networking","--disable-sync","--no-first-run"]});
+ const results={};
+ try {
+ for (const name of process.argv.slice(2)) {
+   const page=await browser.newPage({offline:true, serviceWorkers:"block",
+     permissions:["clipboard-read","clipboard-write"],viewport:{width:1440,height:900}});
+   const errors=[], records=results[name]={errors};
+   page.setDefaultTimeout(4000);
+   page.on("pageerror",e=>errors.push(e.message));
+   page.on("console",m=>{if(m.type()==="error")errors.push(m.text())});
+   page.on("request",r=>{if(!r.url().startsWith("file:"))errors.push("external")});
+   await page.route(/^https?:/,r=>r.abort());
+   await page.addInitScript(()=>{
+     Date.now=()=>Date.parse("2026-12-29T08:00:00Z");
+     const ctx=CanvasRenderingContext2D.prototype, draw=ctx.fillText;
+     window.stars=0;
+     ctx.fillText=function(t,...args){if(t==="★")window.stars++;return draw.call(this,t,...args)};
+   });
+   await page.goto(pathToFileURL(path.join(dir,name+".html")).href);
+   const snap=async (key,copy=false,shot=false)=>{
+     const state=records[key]=await page.evaluate(()=>{
+       const $=s=>document.querySelector(s), id=s=>$(s)?.dataset.id||"", txt=s=>$(s)?.innerText||"";
+       const btn=$("#recommendations [data-select]");
+       return {id:id("#current"),group:$("#current").dataset.group, rec:id("#recommendations .candidate"),
+         tab:$("#tabs [aria-pressed=true]")?.dataset.group, chosen:id("#candidates .chosen"),
+         stars:window.stars, chart:id("#scatter"),points:+$("#scatter").dataset.count,
+         total:txt("#total"), balance:txt("#balance"), headline:txt("#headline"),
+         summary:txt("#evidence")+" "+txt("#subtotal")+" "+txt("#assumptions"),
+         bill:txt("#bill-sum"),charges:txt("#charges"),source:txt("#source-link"),
+         strict:$("#strict").checked,within:$("#within").getAttribute("aria-pressed"),
+         possible:+txt("[data-budget=possible] b"), refund:$("#refundable").checked,
+         locked:$("#lock-stay")?.getAttribute("aria-pressed"),
+         action:btn?.innerText,enabled:!!btn&&!btn.disabled};
+     });
+     if(copy && await page.isVisible("#copy")){
+        await page.click("#copy");
+        await page.waitForFunction(async()=> (await navigator.clipboard.readText()).replace(/\r\n/g,"\n")===
+          document.querySelector("#checklist").value);
+        state.clip=await page.evaluate(()=>navigator.clipboard.readText());
+     }
+     if(shot)await page.screenshot({fullPage:true,path:path.join(dir,"review-"+name+"-"+key+".png")});
+   };
+   try {
+     await snap("open",["expired","bags","missing"].includes(name),
+        ["mixed","expired","sources","refund-conflict","tax","free"].includes(name));
+     if(["hotel","free","unknown","over"].includes(name)){
+        await page.check("#strict");await snap("strict",name!=="over");
+        if(name==="over"){
+          await page.click("#within");await snap("empty",false,true);
+          if(records.empty.enabled)await page.click("#recommendations [data-select]");
+          await snap("restored",true,true);
+        }
+     }
+     if(name==="mixed"){
+        await page.click("#tabs [data-group=complete]");
+        await page.evaluate(()=>{window.stars=0;document.dispatchEvent(new Event("visibilitychange"))});
+        await snap("manual");await page.click("#reset");await snap("reset",false,true);
+     }
+     if(name==="tax"||name.startsWith("refund-")){
+        await page.selectOption("#scenario","low");await snap("low",name==="tax");
+        await page.click("#reset");await snap("reset");
+        await page.selectOption("#filter-out","rail");
+        if(await page.isVisible("#conflict button"))await page.click("#conflict button");
+        await snap("cleared");
+     }
+     if(name==="expired"){
+        await page.click("#lock-stay");
+        await page.evaluate(()=>{Date.now=()=>Date.parse("2027-01-02");document.dispatchEvent(new Event("visibilitychange"))});
+        await snap("after",true,true);
+     }
+   }catch(e){errors.push(e.message)}
+   await page.close();
+ }
+ }finally{await browser.close()}
+ fs.writeFileSync(path.join(dir,"review-dom.json"),JSON.stringify(results,null,2));
+})().catch(e=>{console.error(e.stack);process.exitCode=1});
+"""
+    subprocess.run([NODE, "-e", program, str(folder), *REVIEW_CASES], timeout=150, check=True)
+    return json.loads((folder / "review-dom.json").read_text(encoding="utf8"))
+
+
+@pytest.mark.skipif(not NODE or not os.getenv("CHROME_PATH"), reason="Requires offline Edge")
+@pytest.mark.parametrize("case", REVIEW_CASES)
+def test_phase_a_review_dom(review_dom, case):
+    r = review_dom[case]
+    assert not r["errors"]
+    first = r["open"]
+    if case in ("hotel", "free"):
+        price = "¥0" if case == "free" else "¥2,720"
+        for state in [first, r["strict"]]:
+            assert state["total"] == price and state["group"] == "complete"
+            assert state["rec"] == state["chosen"] == state["id"] == state["chart"]
+        assert price in r["strict"]["clip"] and "正价" not in r["strict"]["clip"]
+    elif case == "unknown":
+        assert not first["rec"] and not r["strict"]["rec"] and first["total"] != "¥0"
+    elif case == "mixed":
+        for state in [first, r["reset"]]:
+            assert state["total"] == "¥2,920" and state["tab"] == "budget"
+            assert (
+                state["id"]
+                == state["rec"]
+                == state["chosen"]
+                == state["chart"]
+                == "lead|back1|stay1|"
+            )
+            assert state["points"] == 1 and state["stars"]
+        assert r["manual"]["tab"] == "complete" and not r["manual"]["chart"]
+    elif case == "over":
+        empty, restored = r["empty"], r["restored"]
+        assert empty["enabled"] and "选用" in empty["action"] and not empty["chosen"]
+        assert restored["strict"] and restored["within"] == "false"
+        assert restored["id"] == restored["rec"] == restored["chosen"] == empty["rec"]
+        assert "¥3,520" in restored["bill"] and "¥3,520" in restored["clip"]
+        assert "差 ¥520" in restored["balance"]
+    elif case == "expired":
+        assert first["points"] == 1 and first["rec"] and "¥3,234" in first["clip"]
+        after = r["after"]
+        assert after["locked"] == "true" and after["group"] == "expired"
+        assert not after["rec"] and not after["points"] and after["id"] == first["id"]
+        for text in (after["summary"], after["clip"], after["bill"]):
+            assert "历史" in text and "¥3,234" in text and "参考小计 ¥3,234" not in text
+        for text in (after["charges"], after["clip"]):
+            assert "机建燃油预留" in text and "接驳" in text
+    elif case.startswith("refund-"):
+        for state in [first, r["low"], r["reset"], r["cleared"]]:
+            assert bool(state["rec"]) == (case == "refund-valid")
+            assert state["refund"] and state["points"] == int(case == "refund-valid")
+    elif case == "tax":
+        assert first["total"] == "¥3,274" and first["possible"] == 1
+        assert r["low"]["total"] == "¥2,157" and "余 ¥13" in r["low"]["balance"]
+        assert "住宿税费" in r["low"]["clip"] and "¥20" in r["low"]["clip"]
+    elif case in ("bags", "missing"):
+        for text in [first["summary"], first["clip"]]:
+            if case == "bags":
+                assert "托运费用未覆盖" not in text
+            else:
+                assert "返程票额外托运费用未覆盖" in text
+        assert "去程票托运行李" in first["clip"] and "¥100" in first["clip"]
+    else:
+        assert "已查 5" in first["source"] and "未启用 3" in first["source"]
+        assert ("受限 1" if case == "limited" else "受限 0") in first["source"]

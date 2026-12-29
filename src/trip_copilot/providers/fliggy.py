@@ -533,7 +533,6 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False, audits=No
         if probe and mode == "rail" and not re.fullmatch(r"G[0-9]+", code):
             return
         if mode == "rail" and not code.startswith(("G", "D", "C")):
-            page.reason = "无匹配高铁或动车"
             return
         if any(
             real and real.rstrip("市") != expected.rstrip("市")
@@ -596,7 +595,10 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False, audits=No
     items = rows(data["data"], "itemList")
     page.upstream_count = len(items)
     page.possibly_truncated = len(items) >= 10 or data["data"].get("hasMore") is True
+    initial_count = len(page.offers)
     page.add_rows(items, parse)
+    if mode == "rail" and len(page.offers) == initial_count and not page.reason:
+        page.reason = "无匹配高铁或动车"
     if ticket_example:
         page.reason = " · ".join(filter(None, (page.reason, ticket_example)))
 

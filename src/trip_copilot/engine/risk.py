@@ -170,6 +170,8 @@ class Journey:
     minutes: int | None
     start_at: datetime | None
     end_at: datetime | None
+    latest_start: datetime
+    earliest_end: datetime
 
 
 def journey(
@@ -191,7 +193,8 @@ def journey(
         else (query.rail_buffer_min, query.rail_exit_min)
     )
     earliest = arrive + timedelta(minutes=exit_time)
-    start_at = None if start is None else depart - timedelta(minutes=buffer + start)
+    latest = depart - timedelta(minutes=buffer)
+    start_at = None if start is None else latest - timedelta(minutes=start)
     end_at = None if end is None else earliest + timedelta(minutes=end)
     if start is None:
         risk.verify(SLOTS[t.direction + "_start"] + "耗时未知")
@@ -220,7 +223,8 @@ def journey(
             risk.warnings.append(f"周一到家 · {end_at:%m-%d %H:%M}，请预留休息时间")
         elif end_at is None and (earliest.date() > depart.date() or earliest.hour >= 23):
             risk.verify(f"可能周一到家，最早 {earliest:%m-%d %H:%M} 出站，回家接驳耗时未知")
-    return Journey(risk, minutes, start_at, end_at)
+    # Unknown access takes at least zero minutes. Bounds are never reported as observations.
+    return Journey(risk, minutes, start_at, end_at, start_at or latest, end_at or earliest)
 
 
 def _staffed(stay: StayOffer) -> bool:

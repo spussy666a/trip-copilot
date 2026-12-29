@@ -53,8 +53,9 @@ function comparisonIndex(data) {
             && (!filters.out || m.out?.mode === filters.out)
             && (!filters.back || m.back?.mode === filters.back)
             && (!filters.daytime || !m.late)
-            && (!filters.refundable || (!m.bundle?.stay_id && m.stay?.refundable === true &&
-                (!m.stay.cancel_by || Date.parse(m.stay.cancel_by) > now)));
+            && (!(data.query.refundable_only || filters.refundable) ||
+                (!m.bundle?.stay_id && m.stay?.refundable === true && !m.stay.cancellation_conflict &&
+                 (!m.stay.cancel_by || Date.parse(m.stay.cancel_by) > now)));
     }
     function budgetGroup(c, group) {
         const limit = data.query.budget_fen;
@@ -119,8 +120,10 @@ function comparisonIndex(data) {
             m.time = scenario && !filters.door && b ? b.transport_minutes : m.door;
             m.price = c.total_fen;
             m.reserve = false;
-            if (scenario && !data.legacy && b) {
-                if (b.main_fen != null && !c.excluded.length && m.out && m.back && m.stay && m.expiry > now) {
+            // A verified total never depends on reserve pricing. Preserve the historical
+            // projection on expiry; groupOf excludes it from picks, filters and charts.
+            if (scenario && !data.legacy && b && m.original !== "complete") {
+                if (b.main_fen != null && !c.excluded.length && m.out && m.back && m.stay) {
                     if (m.group === "pending") m.group = "budget";
                     if (c.total_fen == null) {
                         m.reserve = true;

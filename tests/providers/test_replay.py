@@ -860,3 +860,19 @@ async def test_five_route_stop_or_preserve_alternative(snapshot, monkeypatch, fa
         assert any(
             c.budget.main_fen and {c.out_id, c.back_id} == rails for c in report.combinations
         )
+
+
+@pytest.mark.parametrize("codes", [("K1", "G706", "G1446", "T2"), ("G706", "D8"), ("K1", "T2"), ()])
+def test_phase_a_review_rail_page(snapshot, codes):
+    q = snapshot.query
+    items = []
+    for code in codes:
+        item = fly_item(str(q.depart), "rail")
+        item["journeys"][0]["segments"][0]["marketingTransportNo"] = code
+        items.append(item)
+    p = page()
+    fliggy.parse_travel(p, {"data": {"itemList": items}}, q, "rail", "out")
+    kept = [offer.code for offer in p.offers]
+    print("rail", codes, kept, p.reason)
+    assert kept == [code for code in codes if code.startswith(("G", "D", "C"))]
+    assert ("无匹配高铁或动车" in (p.reason or "")) == (not kept)

@@ -57,6 +57,12 @@ def _frontier(candidates: list[Combination]) -> None:
                 c.reasons.append(reason)
 
 
+def _strict_leaders(ranked: list[Combination]):
+    cheapest = min(ranked, key=lambda c: (c.total_fen, len(c.warnings), _duration(c), c.id))
+    fastest = min(ranked, key=lambda c: (_duration(c), len(c.warnings), c.total_fen, c.id))
+    return (("综合推荐", ranked[0]), ("省钱", cheapest), ("省时", fastest))
+
+
 def recommend(combinations: list[Combination], weight: float) -> list[str]:
     """Group and rank in place. Recommend only within the strongest available evidence."""
     groups = {key: [] for key in ("complete", "estimated", "pending", "excluded")}
@@ -84,13 +90,24 @@ def recommend(combinations: list[Combination], weight: float) -> list[str]:
         combinations.extend(ranked)
         if recommended:
             continue
-        cheapest = min(group, key=lambda c: (c.total_fen, len(c.warnings), _duration(c), c.id))
-        fastest = min(group, key=lambda c: (_duration(c), len(c.warnings), c.total_fen, c.id))
-        for label, result in (("综合推荐", ranked[0]), ("省钱", cheapest), ("省时", fastest)):
+        for label, result in _strict_leaders(ranked):
             result.reasons.append(label)
             if result.id not in recommended:
                 recommended.append(result.id)
     return recommended
+
+
+def comparison_price(c: Combination, *, low=False) -> int | None:
+    """Verified amounts, including documented zero, do not need a reserve estimate."""
+    if c.excluded:
+        return None
+    if c.group == "complete" and c.total_fen is not None:
+        return c.total_fen
+    if c.budget is None or c.budget.main_fen is None:
+        return None
+    if c.total_fen is not None:
+        return c.total_fen
+    return c.budget.low_fen if low else c.budget.main_fen
 
 
 def budget_picks(
@@ -105,20 +122,16 @@ def budget_picks(
     candidates = [
         c
         for c in combinations
-        if c.budget
-        and c.budget.main_fen is not None
-        and (not verified_only or c.group == "complete")
+        if (not verified_only or c.group == "complete") and comparison_price(c, low=low) is not None
     ]
     if not candidates:
         return []
 
     def price(c):
-        if c.total_fen is not None:
-            return c.total_fen
-        return c.budget.low_fen if low else c.budget.main_fen
+        return comparison_price(c, low=low)
 
     def duration(c):
-        return c.budget.transport_minutes
+        return c.budget.transport_minutes if c.budget else _duration(c)
 
     def tie(c):
         return len(c.warnings), price(c), duration(c), c.id
@@ -145,3 +158,26 @@ def budget_picks(
 
     best = min(candidates, key=score)
     return list(dict.fromkeys([best.id, cheap.id, fast.id]))
+
+
+def protected_choices(
+    combinations: list[Combination], weight: float, limit: int | None
+) -> set[str]:
+    """Keep the winning choices before truncation, including each scenario's closest fare."""
+    keep = set()
+    for group in ("complete", "estimated", "pending"):
+        eligible = [c for c in combinations if c.group == group]
+        if not eligible:
+            continue
+        # Compare within each evidence level. An in-budget strict offer must not
+        # erase the only reserve option, or vice versa when every fare is over.
+        keep.update(budget_picks(eligible, weight, limit))
+        if group == "pending":
+            keep.update(budget_picks(eligible, weight, limit, low=True))
+        else:
+            ranked = rank_combinations(eligible, weight)
+            keep.update(c.id for _, c in _strict_leaders(ranked))
+            # Preserve the range used to normalize strict scores after truncation.
+            keep.add(max(eligible, key=lambda c: (c.total_fen, c.id)).id)
+            keep.add(max(eligible, key=lambda c: (_duration(c), c.id)).id)
+    return keep

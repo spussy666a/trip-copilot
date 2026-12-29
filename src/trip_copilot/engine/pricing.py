@@ -201,6 +201,15 @@ def _base(query: TripQuery, item: Product, bill: Bill, label: str) -> None:
         bill.missing.append(f"{label}税费或含税状态待核实")
 
 
+def _needs_baggage_fee(query: TripQuery, item: Product) -> bool:
+    required = max(query.bags_kg)
+    if not required or isinstance(item, StayOffer):
+        return False
+    if isinstance(item, TransportOffer) and item.included_kg is not None:
+        return item.included_kg < required
+    return item.quote.baggage_included is not True
+
+
 def price_product(query: TripQuery, item: Product) -> Bill:
     q = item.quote
     label = product_label(item)
@@ -212,13 +221,7 @@ def price_product(query: TripQuery, item: Product) -> Bill:
 
     bill = Bill()
     _base(query, item, bill, label)
-    required = max(query.bags_kg)
-    if isinstance(item, StayOffer) or not required:
-        return bill
-    allowance = item.included_kg if isinstance(item, TransportOffer) else None
-    if allowance is not None and allowance >= required:
-        return bill
-    if allowance is None and q.baggage_included is True:
+    if not _needs_baggage_fee(query, item):
         return bill
     if q.baggage_fen is not None and q.basis != "lead":
         _charge(
@@ -309,13 +312,16 @@ def _reserve_product(query: TripQuery, product: Product, flights: int) -> tuple[
         if q.tax_included is not True:
             unknown = q.tax_included is None
             if q.tax_fen is not None:
-                fee = q.tax_fen * factor
+                low_factor = query.rooms if room and not nightly and q.unit == "unknown" else factor
+                formula = f"{yuan(q.tax_fen)} 元 × {factor}"
+                if not unknown and low_factor != factor:
+                    formula += f"（低口径按整住 × {low_factor}）"
                 add(
                     label + "税费",
                     "按报价单位",
-                    f"{yuan(q.tax_fen)} 元 × {factor}",
-                    fee,
-                    0 if unknown else fee,
+                    formula,
+                    q.tax_fen * factor,
+                    0 if unknown else q.tax_fen * low_factor,
                     "税费是否另付待核，低口径假设已含" if unknown else "",
                 )
             elif flights:
@@ -332,11 +338,8 @@ def _reserve_product(query: TripQuery, product: Product, flights: int) -> tuple[
                     f"境内成人直飞按 {distance} 档预留，参考 2026-12-05 起售口径，可调整，非实收。"
                     + ("低口径假设已含" if unknown else "明示另付，两口径均保留"),
                 )
-        if not room and max(query.bags_kg):
-            allowance = product.included_kg if isinstance(product, TransportOffer) else None
-            included = q.baggage_included if allowance is None else allowance >= max(query.bags_kg)
-            if not included and q.baggage_fen is not None:
-                add(label + "托运行李", "全团", f"{yuan(q.baggage_fen)} 元 × 1", q.baggage_fen)
+        if _needs_baggage_fee(query, product) and q.baggage_fen is not None:
+            add(label + "托运行李", "全团", f"{yuan(q.baggage_fen)} 元 × 1", q.baggage_fen)
     except OverflowError:
         return ()
     return tuple(lines)
@@ -352,6 +355,7 @@ class BudgetPricing:
             x.quote.id: x for x in (*snapshot.transports, *snapshot.stays, *snapshot.bundles)
         }
         self.lines = {}
+        self.uncovered_bags = set()
         for key, item in self.products.items():
             if isinstance(item, Bundle):
                 flights = sum(
@@ -360,6 +364,8 @@ class BudgetPricing:
             else:
                 flights = int(isinstance(item, TransportOffer) and item.mode == "flight")
             self.lines[key] = _reserve_product(query, item, flights)
+            if flights and _needs_baggage_fee(query, item) and item.quote.baggage_fen is None:
+                self.uncovered_bags.add(key)
         self.transfers = {}
         share, extra = divmod(query.transfer_reserve_fen, 4)
         self.reserves = {}
@@ -382,7 +388,14 @@ class BudgetPricing:
         keys = [(c.bundle_id, "联票")] if bundle else [(c.out_id, "去程"), (c.back_id, "返程")]
         if not bundle or not bundle.stay_id:
             keys.append((c.stay_id, "住宿"))
+        if self.query.refundable_only and c.stay_id:
+            if bundle and bundle.stay_id:
+                blocked.append("套餐可退条款未经证实")
+            elif not self.products[c.stay_id].refundable_at(self.now):
+                blocked.append("未证实符合住宿可退要求")
         for key, label in keys:
+            if key in self.uncovered_bags:
+                notes.append(product_label(self.products[key]) + "额外托运费用未覆盖，请核对额度")
             if not key or not self.lines[key]:
                 missing.append(f"请补充{label}的完整人民币正价及适用范围")
                 continue
@@ -405,12 +418,8 @@ class BudgetPricing:
         if c.out_id and c.back_id:
             legs = [self.products[k] for k in (c.out_id, c.back_id)]
             minutes = sum(ceil((t.arrive_at - t.depart_at).total_seconds() / 60) for t in legs)
-            if any(t.mode == "flight" for t in legs):
-                notes.append(
-                    "额外托运费用未覆盖，请核对额度"
-                    if max(self.query.bags_kg)
-                    else "默认不另购托运行李，额外费用未覆盖"
-                )
+            if not max(self.query.bags_kg) and any(t.mode == "flight" for t in legs):
+                notes.append("默认不另购托运行李，额外费用未覆盖")
         priced = {x.label: x for x in c.charges if x.label in self.reserves}
         for slot, label in SLOTS.items():
             if bundle and slot in bundle.includes_transfers:

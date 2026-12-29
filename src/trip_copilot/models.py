@@ -255,6 +255,13 @@ class StayOffer(Record):
     separate: bool = True
     location: str = ""  # private address for optional routing
 
+    def refundable_at(self, now: datetime) -> bool:
+        return (
+            self.refundable is True
+            and not self.cancellation_conflict
+            and (self.cancel_by is None or self.cancel_by > now)
+        )
+
     @field_validator("property_key", mode="before")
     @classmethod
     def normalize_property_key(cls, value):

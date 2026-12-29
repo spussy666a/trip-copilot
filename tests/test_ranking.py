@@ -857,3 +857,96 @@ def test_reserve_ranking_4000_and_nearest_without_breaking_hard_constraints():
     assert next(c.budget.low_fen for c in comparable if c.id == low[0]) == min(
         c.budget.low_fen for c in comparable
     )
+
+
+@pytest.mark.parametrize(
+    "out,masked,limit,strict",
+    [
+        ("out19", False, 150000, False),
+        ("out00", False, 150000, False),
+        ("out19", True, 150000, False),
+        ("out19", False, 100000, False),
+        ("out19", False, 150000, True),
+    ],
+)
+def test_phase_a_review_cap(out, masked, limit, strict):
+    sample = many_offers()
+    sample.query.budget_fen = limit
+    sample.query.bags_kg = [0, 0]
+    if strict:
+        for transfer in sample.transfers:
+            transfer.estimated = False
+    else:
+        sample.transfers.clear()
+    for i, item in enumerate(sample.transports):
+        item.mode = "flight"
+        item.quote.id = f"{item.direction}{i % 20:02}"
+        if masked and item.direction == "out":
+            item.quote.amount_fen, item.quote.raw_price = None, "4xx"
+        if not strict:
+            item.quote.basis, item.quote.available = "lead", None
+    for i, room in enumerate(sample.stays):
+        room.quote.id = f"h{i:02}"
+    before = build_report(sample, NOW)
+    assert len(before.combinations) == 4000
+    quote = sample.stays[0].quote.model_copy(
+        update=dict(id="pkg", basis="lead", amount_fen=122000 if strict else 110000, unit="group")
+    )
+    sample.bundles = [
+        Bundle(quote=quote, out_id=out, back_id="back19", stay_id="h09", stay_confirmed=True)
+    ]
+    report = build_report(sample, NOW)
+    packages = [c for c in report.combinations if c.bundle_id]
+    print(
+        "capacity",
+        out,
+        masked,
+        limit,
+        strict,
+        report.selected_id,
+        [(c.id, c.budget.main_fen) for c in packages],
+        report.recommended_ids,
+    )
+    assert len(report.combinations) == 4000 and any("4001" in issue for issue in report.issues)
+    assert report.recommended_ids == before.recommended_ids
+    assert [c.id for c in packages] == [f"{out}|back19|h09|pkg"]
+    assert packages[0].budget.main_fen == 134000
+    assert report.selected_id == packages[0].id
+    assert report.budget_recommended_ids == [report.selected_id]
+    if masked:
+        assert sum(c.budget.main_fen is not None for c in report.combinations) == 1
+    sample.transports.reverse()
+    sample.stays.reverse()
+    reversed_report = build_report(sample, NOW)
+    assert [c.id for c in reversed_report.combinations] == [c.id for c in report.combinations]
+    assert reversed_report.recommended_ids == report.recommended_ids
+
+
+def test_phase_a_review_low_winner():
+    from trip_copilot.engine.ranking import budget_picks
+
+    sample = many_offers()
+    sample.query.bags_kg = [0, 0]
+    sample.query.budget_fen = 145000
+    for t in sample.transports:
+        t.mode = "flight"
+    for t in sample.transfers:
+        t.estimated = False
+    for name, price, tax in [("main", 130000, True), ("low", 110000, None)]:
+        quote = sample.stays[-1].quote.model_copy(
+            update=dict(id=name, basis="lead", amount_fen=price, tax_included=tax, unit="group")
+        )
+        sample.bundles.append(
+            Bundle(
+                quote=quote,
+                out_id=sample.transports[19].quote.id,
+                back_id=sample.transports[-1].quote.id,
+                stay_id=sample.stays[-1].quote.id,
+                stay_confirmed=True,
+            )
+        )
+    report = build_report(sample, NOW)
+    picks = budget_picks(report.combinations, 0.5, 125000, low=True)
+    print("two winners", report.selected_id, picks, report.recommended_ids)
+    assert len(report.combinations) == 4000 and report.recommended_ids
+    assert report.selected_id.endswith("|main") and picks[0].endswith("|low")

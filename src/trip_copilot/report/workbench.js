@@ -43,7 +43,8 @@
     const amount = c => data.legacy && c.known_fen > 0 ? money(c.known_fen)
         : partial(c) ? "价格待核实" : money(price(c));
     const priceLabel = c => data.legacy ? "旧版去程小计（含住宿）"
-        : reserve(c) ? (low() ? "低口径预计" : "全团主预留")
+        : reserve(c) ? (groupOf(c, now) === "expired" ? "已过期 · 历史" : "") +
+            (low() ? "低口径预计" : "全团主预留")
         : estimate(c) ? "预计总额" : "全团总价";
     const reference = c => !reserve(c) && c.price_display_state === "reference_only"
         ? "票面参考小计 " + money(c.reference_subtotal_fen) : "";
@@ -102,7 +103,8 @@
         if (partial(c)) return c.known_fen > query.budget_fen
             ? "至少超 " + money(c.known_fen - query.budget_fen) : "费用待补齐";
         const balance = query.budget_fen - price(c);
-        return (estimate(c) ? "预计" : "") + (balance < 0 ? "差 " : "余 ") + money(Math.abs(balance));
+        const history = groupOf(c, now) === "expired" ? "历史情景 · " : "";
+        return history + (estimate(c) ? "预计" : "") + (balance < 0 ? "差 " : "余 ") + money(Math.abs(balance));
     }
 
     // Text and dynamic attributes are assigned through DOM APIs. No data becomes markup.
@@ -280,9 +282,10 @@
             $("issues").append(details);
         }
         const providers = Object.entries(data.provider_status);
-        const degraded = providers.filter(([, p]) => !["ok", "cached"].includes(p.status)).length;
-        $("source-link").textContent = join(["来源 " + providers.length,
-            degraded && degraded + " 项受限"]) + " ↓";
+        const enabled = providers.filter(([, p]) => p.status !== "disabled");
+        const degraded = enabled.filter(([, p]) => !["ok", "cached"].includes(p.status)).length;
+        $("source-link").textContent = join(["已查 " + enabled.length, "受限 " + degraded,
+            "未启用 " + (providers.length - enabled.length)]) + " ↓";
         const details = [];
         const unknown = new Set();
         $("source-time").textContent = "采集时间 · UTC+8";
@@ -480,7 +483,8 @@
     }
     function riskNotes(c) {
         const m = meta.get(c);
-        const warnings = [...new Set([...c.excluded, ...c.budget?.blocked || [], ...c.budget?.missing || [],
+        const projection = m.original === "complete" ? null : c.budget;
+        const warnings = [...new Set([...c.excluded, ...projection?.blocked || [], ...projection?.missing || [],
             ...c.missing, ...c.warnings, ...publicReasons(c)])];
         if (m.bundle?.differences.length && !warnings.some(t => t.includes("条件不同"))) {
             warnings.push("套餐差异 · " + m.bundle.differences.join("、"));
@@ -684,14 +688,17 @@
         const diff = difference(c, current);
         foot.append(node("span", diff ? "比当前 " + diff : budget(c), "hint"));
         const entire = current.bundle_id !== c.bundle_id && (current.bundle_id || c.bundle_id);
-        const action = button(c === current ? "已选择" : entire ? "整体换用" :
-            (state === "complete" || state === "estimated" ? "选用方案" : "查看详情"), () => choose(c));
+        const relax = result.nearest === c && !result.visible.has(c);
+        const action = button(relax ? "取消预算筛选并选用" : c === current ? "已选择" : entire ? "整体换用" :
+            (state === "complete" || state === "estimated" ? "选用方案" : "查看详情"), () => {
+                if (relax) {
+                    budgetMode = "";
+                    update(true);
+                }
+                choose(c);
+            });
         action.dataset.select = c.id;
-        action.disabled = c === current;
-        if (!result.visible.has(c) && result.nearest === c) {
-            action.textContent = c === current ? "已选择" : "取消预算筛选并选用";
-            action.onclick = () => { budgetMode = ""; update(true); choose(c); };
-        }
+        action.disabled = !relax && c === current;
         foot.append(action);
         box.append(foot);
         return box;
@@ -854,18 +861,21 @@
             $("rerun").hidden = true;
             $("assumptions").hidden = true;
         }
-        if (best && !result.visible.has(current) && (resetPage || groupOf(current, now) === "expired" || strict)) {
+        if (best && result.visible.has(best) && !result.visible.has(current) &&
+            (resetPage || groupOf(current, now) === "expired" || strict)) {
             current = best;
             previous = null;
         }
         if (resetPage || !result.groups[active]?.length) {
-            active = Object.keys(groups).find(key => result.groups[key].length);
-            page = 0;
+            const focus = result.visible.has(current) ? current : result.visible.has(best) ? best : null;
+            active = focus ? groupOf(focus, now) : Object.keys(groups).find(key => result.groups[key].length);
+            page = focus ? Math.floor(result.groups[active].indexOf(focus) / pageSize) : 0;
         }
         if (!weightOnly) {
             const labels = Object.keys(locks).map(key => names[key] + " " + locks[key]);
             let conflict = "";
-            if (empty) conflict = "当前条件下没有已核实组合。取消「仅看已核实」可查看预计预算。";
+            if (empty && result.nearest) conflict = "没有预算内的已核实组合，可选用最接近预算的一组。";
+            else if (empty) conflict = "当前条件下没有已核实组合。取消「仅看已核实」可查看预计预算。";
             else if (!result.visible.size) conflict = labels.length
                 ? "锁定冲突 · " + labels.join("、") + " 与当前筛选无匹配。已保留原选择。"
                 : "当前筛选无匹配，已保留原选择。";
@@ -898,7 +908,8 @@
         $("time-basis").value = "transport";
         $("weight").value = query.time_weight;
         current = ids.get(data.selected_id) || data.combinations[0];
-        for (const id of ["strict","refundable","daytime"]) $(id).checked = false;
+        for (const id of ["strict","daytime"]) $(id).checked = false;
+        $("refundable").checked = !!query.refundable_only;
         update(true);
     }
     let timer;
@@ -907,6 +918,10 @@
         update();
         let next = Infinity;
         for (const {expiry} of meta.values()) if (expiry > now) next = Math.min(next, expiry);
+        for (const stay of data.stays) {
+            const expiry = Date.parse(stay.cancel_by);
+            if (expiry > now) next = Math.min(next, expiry);
+        }
         for (const pair of data.comparisons) {
             const expiry = Date.parse(pair.expires_at);
             if (expiry > now) next = Math.min(next, expiry);
@@ -914,6 +929,7 @@
         if (Number.isFinite(next)) timer = setTimeout(refresh, Math.min(2147483647, next - now + 1));
     }
     setup();
+    $("refundable").disabled = $("refundable").checked = !!query.refundable_only;
     $("copy-rerun").onclick = () => copy("rerun-command");
     if (!current) return;
     $("copy").onclick = $("copy-again").onclick = () => copy();
