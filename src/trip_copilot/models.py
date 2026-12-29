@@ -68,6 +68,13 @@ class TripQuery(Record):
     arrive_by: AwareDatetime | None = None
     hotel_by: AwareDatetime | None = None
     budget_fen: Fen | None = None
+    fund_fen: Fen = Field(default=5000, exclude_if=lambda n: n == 5000)
+    short_fuel_fen: Fen = Field(default=8000, exclude_if=lambda n: n == 8000)
+    long_fuel_fen: Fen = Field(default=15000, exclude_if=lambda n: n == 15000)
+    transfer_reserve_fen: Fen = Field(default=24000, exclude_if=lambda n: n == 24000)
+    flight_km: int | None = Field(
+        default=None, strict=True, gt=0, le=50000, exclude_if=lambda n: n is None
+    )
     hard_budget: bool = False
     refundable_only: bool = False
     modes: list[Mode] = ["flight", "rail"]
@@ -277,6 +284,17 @@ class Bundle(Record):
     differences: list[str] = []
 
 
+class LinkAudit(Record):
+    present: bool
+    domain: Literal["fliggy", "alitrip", "other", "none"]
+    path: Literal["home", "hotel_detail", "other", "none"]
+    params: list[Literal["product", "date", "city", "signature", "redirect", "other"]]
+    reason: Literal[
+        "missing", "unsafe", "signature", "scope", "identity", "template", "matched", "home"
+    ]
+    tier: Literal["channel_entry", "verified_deep_link"] = "channel_entry"
+
+
 class ProviderStatus(Record):
     status: Literal[
         "ok",
@@ -303,6 +321,7 @@ class ProviderStatus(Record):
     upstream_window: HourWindow | None = None
     upstream_count: int | None = Field(default=None, ge=0)
     possibly_truncated: bool = False
+    links: list[LinkAudit] = []
 
 
 class Snapshot(Record):
@@ -360,7 +379,30 @@ class Charge(Record):
     source: str = ""
 
 
+class BudgetLine(Record):
+    label: str
+    source: str
+    unit: str
+    formula: str
+    main_fen: Fen
+    low_fen: Fen
+    assumption: str = ""
+
+
+class BudgetBill(Record):
+    lines: tuple[BudgetLine, ...]
+    subtotal_fen: Fen | None
+    main_fen: Fen | None
+    low_fen: Fen | None
+    transport_minutes: int | None
+    missing: tuple[str, ...]
+    blocked: tuple[str, ...]
+    expires_at: AwareDatetime | None
+    assumptions: tuple[str, ...]
+
+
 class Combination(Record):
+    budget: BudgetBill | None = None
     id: str
     out_id: str | None = None
     back_id: str | None = None
@@ -391,6 +433,8 @@ class Combination(Record):
 
 class TripReportPayload(Snapshot):
     requested_sources: list[str] | None = None
+    require_key: bool = False
+    budget_recommended_ids: list[str] = []
     has_local_offers: bool = False
     generated_at: AwareDatetime
     combinations: list[Combination] = []

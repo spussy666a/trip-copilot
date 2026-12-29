@@ -21,13 +21,14 @@ from .pricing import (
     DIRECTION,
     SLOTS,
     Bill,
+    BudgetPricing,
     Product,
     display_state,
     price_product,
     price_transfer,
     reference_summary,
 )
-from .ranking import recommend
+from .ranking import budget_picks, recommend
 from .risk import (
     Journey,
     Risk,
@@ -789,14 +790,16 @@ class _Builder:
         if outgoing or returning or (rooms and not tickets):
             results.extend(self._separate(outgoing, returning, rooms))
         results.extend(self._bundled(tickets + packages, rooms))
+        if len(results) > 4000:
+            self.issues.append(f"独立方案与联票套餐共 {len(results)} 组，按可行性和费用截断至 4000 组")
+            results.sort(key=lambda c: (_tier(c, self.now), c.total_fen is None, c.total_fen, c.id))
+            del results[4000:]
         if not results:
             self.issues.append("没有可展示的独立报价、联票或套餐")
         elif all(c.group == "excluded" for c in results):
             self.issues.append(
                 "所有方案均不可行，首个冲突 · " + min(results, key=lambda c: c.id).excluded[0]
             )
-        elif not any(c.group in ("complete", "estimated") for c in results):
-            self.issues.append("暂无可比的往返方案，请核对缺价、时间、库存和有效期")
         return results
 
 
@@ -804,8 +807,15 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
     """Compute once per sale and per transport/room pair, then join by stable IDs."""
     builder = _Builder(snapshot, now)
     combinations = builder.generate()
+    if not snapshot.legacy:
+        pricing = BudgetPricing(snapshot, now)
+        for c in combinations:
+            c.budget = pricing.bill(c)
     compare_packages(snapshot, combinations)
     recommended = recommend(combinations, snapshot.query.time_weight)
+    picks = budget_picks(combinations, snapshot.query.time_weight, snapshot.query.budget_fen)
+    if combinations and not (picks or recommended) and not all(c.excluded for c in combinations):
+        builder.issues.append("暂无可比的往返方案，请核对缺价、时间、库存和有效期")
     if isinstance(snapshot, TripReportPayload):
         selected = snapshot.selected_id
         if selected and not any(c.id == selected for c in combinations):
@@ -822,8 +832,8 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
                 ),
                 None,
             )
-            if not recommended
-            else recommended[0]
+            if not (picks or recommended)
+            else (picks or recommended)[0]
         )
         if not selected and combinations:
             selected = next(
@@ -839,6 +849,7 @@ def build_report(snapshot: Snapshot, now: datetime) -> TripReportPayload:
         generated_at=now,
         combinations=combinations,
         recommended_ids=recommended,
+        budget_recommended_ids=picks,
         selected_id=selected,
         issues=builder.issues,
     )

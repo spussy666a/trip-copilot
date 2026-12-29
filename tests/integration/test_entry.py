@@ -243,3 +243,83 @@ def test_no_llm_still_queries(monkeypatch, tmp_path):
     assert not calls
     assert CliRunner().invoke(app, args).exit_code == 3
     assert calls == [{"fliggy"}]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--offline"],
+        ["--depart", "2001-01-01"],
+        ["--long-fuel", "9xx"],
+        ["--transfer-reserve", "-5"],
+    ],
+)
+def test_require_key_invalid_plan_is_side_effect_free(monkeypatch, tmp_path, flags):
+    from trip_copilot import providers
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Invalid input must not reach credential access")
+
+    monkeypatch.setattr(providers, "flyai_access", forbidden)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app,
+        [
+            "plan",
+            "--from",
+            "上海",
+            "--to",
+            "成都",
+            "--depart",
+            "2099-01-08",
+            "--return",
+            "2099-01-10",
+            "--provider",
+            "fliggy",
+            "--require-key",
+            *flags,
+        ],
+    )
+    assert result.exit_code == 2 and not list(tmp_path.iterdir())
+
+
+def test_adjustable_reserves_do_not_create_verified_price(tmp_path):
+    import json
+    import re
+
+    sample = snapshot()
+    sample.transfers.clear()
+    sample.query.bags_kg = [0, 0]
+    for offer in sample.transports:
+        offer.quote.tax_included = None
+        offer.quote.available = None
+        offer.quote.basis = "lead"
+    path = tmp_path / "inputs.json"
+    path.write_text(sample.model_dump_json(), encoding="utf8")
+    output = tmp_path / "plan.html"
+    result = CliRunner().invoke(
+        app,
+        [
+            "plan",
+            "--input",
+            str(path),
+            "--offline",
+            "--fund",
+            "55.01",
+            "--flight-km",
+            "800",
+            "--short-fuel",
+            "88.02",
+            "--transfer-reserve",
+            "135.17",
+            "--output",
+            str(output),
+        ],
+    )
+    assert result.exit_code == 0
+    html = output.read_text(encoding="utf8")
+    data = json.loads(re.search(r'id="trip-data">(.*?)</script>', html, re.S)[1])
+    (c,) = data["combinations"]
+    assert c["total_fen"] is None
+    assert c["budget"]["main_fen"] == 250000 + 80000 + 4 * 14303 + 13517
+    assert c["budget"]["low_fen"] == 250000 + 80000 + 13517

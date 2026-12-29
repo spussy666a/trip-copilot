@@ -164,10 +164,13 @@ _PUBLIC = {
             "upstream_window",
             "upstream_count",
             "possibly_truncated",
+            "links",
         }
     },
     "issues": True,
     "selected_id": True,
+    "require_key": True,
+    "budget_recommended_ids": True,
     "recommended_ids": True,
 }
 # Scrub accidental credentials and raw URLs in free-form diagnostics as well.
@@ -220,13 +223,13 @@ _CHANNELS = {
 }
 
 
-def _verification(product, hotel):
+def _verification(product, hotel, query):
     quote = product.quote
     source = quote.source.lower()
     if source == "fliggy":
         from ..providers.fliggy import hotel_link, safe_link
 
-        link = hotel_link(product) if hotel else safe_link(quote.link)
+        link = hotel_link(product, query) if hotel else safe_link(quote.link)
         return VerificationEntry(
             tier="verified_deep_link" if link and urlsplit(link).path != "/" else "channel_entry",
             url=link or _CHANNELS[source],
@@ -293,6 +296,8 @@ def _rerun(data: dict, original: TripQuery) -> str | None:
         return None
     expected = set()
     args = ["uv run trip-copilot plan --no-llm"]
+    if data["require_key"]:
+        args.append("--require-key")
     for source in sources:
         provider, _, part = source.partition(".")
         if provider != "fliggy":
@@ -407,6 +412,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                 "back_id",
                 "selected_id",
                 "recommended_ids",
+                "budget_recommended_ids",
             ):
                 return public_id(obj)
             return clean(obj) if field in text_fields else obj
@@ -441,7 +447,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                 elif re.fullmatch(r"[¥￥]?[0-9]{1,5}[xX]{1,3}", quote.raw_price or ""):
                     entry["quote"]["raw_price"] = quote.raw_price
                 entry["quote"].pop("link", None)
-                verification = _verification(product, key == "stays")
+                verification = _verification(product, key == "stays", payload.query)
                 entry.update(scrub(entry, key))
                 entry["quote"]["entry"] = verification.model_dump(exclude={"url"})
                 if verification.url:
@@ -469,6 +475,26 @@ def _public_data(payload: TripReportPayload) -> dict:
     data["rerun_command"] = None if payload.has_local_offers else _rerun(data, payload.query)
     # Each sale is shared by many combinations. The HTML wire format stores
     # each sanitized charge once. The view resolves references before ranking.
+    budget_ids = {}
+    budget_catalog = data["budget_catalog"] = []
+
+    def budget_line(line):
+        key = id(line)
+        if key not in budget_ids:
+            budget_ids[key] = len(budget_catalog)
+            budget_catalog.append(
+                {
+                    "label": clean(line.label),
+                    "source": clean(line.source),
+                    "formula": clean(line.formula),
+                    "unit": clean(line.unit),
+                    "assumption": clean(line.assumption),
+                    "main_fen": line.main_fen,
+                    "low_fen": line.low_fen,
+                }
+            )
+        return budget_ids[key]
+
     charge_ids = {}
     catalog = data["charge_catalog"] = []
 
@@ -517,7 +543,20 @@ def _public_data(payload: TripReportPayload) -> dict:
             "frontier": c.frontier,
             "reasons": clean_lines(c.reasons),
             "charge_ids": references,
+            "budget": None,
         }
+        if bill := c.budget:
+            item["budget"] = {
+                "main_fen": bill.main_fen,
+                "low_fen": bill.low_fen,
+                "subtotal_fen": bill.subtotal_fen,
+                "expires_at": bill.expires_at,
+                "transport_minutes": bill.transport_minutes,
+                "missing": clean_lines(bill.missing),
+                "blocked": clean_lines(bill.blocked),
+                "assumptions": clean_lines(bill.assumptions),
+                "line_ids": [budget_line(line) for line in bill.lines],
+            }
         if different and not different.isdisjoint((c.out_id, c.back_id, c.stay_id)):
             item["different_terms"] = True
             item["reasons"] = tuple(
@@ -550,42 +589,7 @@ def _template() -> tuple[str, str]:
     def read(name: str) -> str:
         return files(__package__).joinpath(name).read_text(encoding="utf-8")
 
-    # Apply the title at setup, before the first checklist and subsequent refreshes.
-    workbench = read("workbench.js")
-    arrow = 'data.legacy ? " → " : " ⇄ "'
-    heading = 'join([$("route").textContent, data.demo && "演示数据", $("trip").textContent])'
-    if workbench.count(arrow) != 1 or workbench.count(heading) != 1:
-        raise ValueError("工作台标题模板不匹配")
-    workbench = workbench.replace(arrow, "data.one_way || " + arrow).replace(
-        heading,
-        r'data.one_way ? $("route").textContent + "\n" + $("trip").textContent : ' + heading,
-    )
-    script = read("ranking.js") + "\n" + workbench
-    # The combination checklist is hidden for a one-way probe. Its public
-    # verification entries are also useful next to the individual offers.
-    script += """
-(() => {
-    const data = window.__TRIP_DATA__;
-    const offers = document.querySelectorAll("#offers .offer");
-    [...data.transports, ...data.stays].forEach(({quote}, i) => {
-        if (quote.source !== "fliggy" || !quote.link || !offers[i]) return;
-        const a = document.createElement("a");
-        a.href = quote.link;
-        a.rel = "noopener noreferrer";
-        a.target = "_blank";
-        a.dataset.tier = quote.entry.tier;
-        a.textContent = quote.entry.tier === "verified_deep_link"
-            ? "飞猪 · 商品详情 ↗" : "飞猪 · 渠道入口，需重新检索 ↗";
-        offers[i].append(a);
-    });
-    if (data.one_way) {
-        document.getElementById("raw-options").open = true;
-        const issues = document.querySelector("#issues details");
-        if (issues) issues.open = true;
-        document.getElementById("query-summary").textContent = "仅查去程 · 查看全部条件";
-    }
-})();
-"""
+    script = read("ranking.js") + "\n" + read("workbench.js")
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     html = (
         read("workbench.html")

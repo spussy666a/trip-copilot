@@ -11,6 +11,35 @@ uv run trip-copilot plan --input outputs/my-trip.json --provider fliggy --offlin
 
 后一条仅检查本机对应缓存。无候选时报告会列出原因。建议用不同 `--cache-dir` 分离测试、生产数据，受限账号的限额库必须共用。打开 HTML 不会调用供应商。
 
+## 飞猪往返预计预算
+
+只在得到授权后运行。日期须在未来。下面的例子查询上海往返成都、两位成人、春熙路附近一间两晚。默认去返全天，可分别修改出发时窗。
+
+```sh
+uv run trip-copilot plan --provider fliggy --require-key --from 上海 --to 成都 --depart 2027-01-08 --return 2027-01-10 --checkin 2027-01-08 --checkout 2027-01-10 --adults 2 --rooms 1 --hotel-area 春熙路 --out-window 00:00-23:59 --back-window 00:00-23:59 --budget 4000
+```
+
+冷缓存依次查询去返直达航班、去返直达高铁或动车、酒店，各取首页一次。铁路保留 G、D、C 字头。上游只接收出发小时，工作台按分钟过滤，两端均包含。比如 18:45-21:30 下发 18 至 21 时，再剔除 18:44、21:31 等班次。酒店按目的地、商圈、入住和离店日期检索。人数、间数和预算在本地计算。每路独立计时，不重试、不扩查详情。授权失败或限流会停止后续调用。个别线路超时或空结果时，其他线路仍可组合。
+
+### 两种预算口径
+
+完整费用优先。若缺税费、同价库存、具体房型或接驳，工作台按每个组合的整分账单比较。主预留和低口径在「比较口径」里切换，均不承诺可订。预算内包括恰好用完预算。若只有低口径在预算内，主预留标为「口径不同可能超预算」。两种口径都高时显示「按现有假设超预算」和最接近的可行方案。仅看已核实会排除含估算或证据不全的组合。缺向、缺正价、掩码、币种不明或过期的报价不参与预计排名。明确售罄、同席不足、容量不足或时间冲突仍不可行。
+
+|项目|主预留|低口径及调整方式|
+|---|---|---|
+|交通|单程每人价乘成人数。联票按报价单位算一次，整单不乘人数。列车按席计价。|同主预留。默认不另购托运，额外行李费用未覆盖。|
+|境内成人直飞|已含不加，明确费用按报价单位计。未知时每人每航段预留民航发展基金 50 元，燃油费 800 公里及以下 80 元，超过 800 公里 150 元。|含税状态未知时假设已含，明确另付的费用仍保留。用 `--flight-km` 指定单程公里数，未填按长航段。可用 `--fund`、`--short-fuel`、`--long-fuel` 修改每段金额。|
+|住宿|有明确单位按实，未知按每间每晚参考起价乘间数和晚数。具体房型、税费和库存待核。|单位未知时假设是每间整住价，只乘间数。单独的首晚价不能代表多晚。|
+|接驳|优先按对应班次与门店的已给费用计算，套餐已含的段不再加。仅为缺价段分配全团四段预留，默认共 240 元。|同主预留。用 `--transfer-reserve` 修改四段总额，余分按去程到站、到店、返程到站、回家顺序分配。|
+
+金额选项单位为元。燃油参考[国航 2026 年 12 月 5 日起售口径](https://www.airchina.com.cn/zh-CN/content/c/2026-12-01/31021.shtml)，基金参考[财政部民航发展基金资料](https://yss.mof.gov.cn/2025zyjs/202607/t20260715_3993578.htm)。适用于上述国内成人直飞假设，实际以出票当日、承运人、机型和适用减免为准。沪蓉两位成人直飞往返共四个人次航段，默认预留 800 元。调整假设需重新生成报告。离线切换两种情景不发起查询。
+
+散点默认用去返票面在途时间，不含市内接驳和进出站。门到门模式只绘制两向耗时都有依据的组合。核实后可用 `--supplement` 追加独立报价，预留不会写入严格账单或同款比价。
+
+### 飞猪核对入口
+
+工作台只在官方 HTTPS 酒店详情模板的门店编号、城市和入离日期都与本次报价相符时展示商品入口。签名、跳转、参数冲突或无法核对时，点击「复制检索条件 + 打开飞猪」复制班号、方向、日期、成人数或酒店及入离条件，打开官网后自行检索。频道首页不算商品直达。诊断只保存链接是否存在、域名与路径类别、参数名类别、拒绝原因和入口类型，不保存被拒链接或参数值。
+
 ## 单向实查
 
 在项目根目录运行。日期换成未来且在售的日期。两个命令独立，按授权只运行需要的一个。默认在 `outputs/` 生成带时间戳的离线 HTML，也可用 `--output` 指定新的 HTML 文件。
@@ -49,7 +78,7 @@ uv run trip-copilot probe --provider fliggy --require-key --depart 2027-01-08 --
 
 每次显式启用飞猪时，按进程非空值、Windows 当前用户注册表、仓库外用户文件的顺序查找 `FLYAI_API_KEY`。仅接受无空白的可打印 ASCII 原值。非法值会停止飞猪查询，不回退到体验模式。缺失时 `--require-key` 在预检前退出，普通查询保留体验模式。规划的在线查询与离线回放均按体验模式或个人 Key 短指纹隔离报价缓存，换 Key 或历史无身份缓存均不会误命中。不要在命令、日志或飞猪配置里填写 Key。
 
-展开「查看单项候选与余量」核对。航班 ticketPrice 和列车方案 price 为每人参考价，航段余量不保证多人同价，列车 quantity 为空时余票未知。酒店 price 仅为展示价，不乘晚数，房型、计价单位、税费、可订库存和整段含税总价待核实。掩码保留原串，缺价和零值不作为有效报价。上游返回至少十项或明确有后页时，报告提示可能截断。仅保留允许的 HTTPS 官方入口及指定酒店详情路径的纯数字门店参数，其他链接降级到飞猪渠道入口，需要手动检索。页面离线打开，点击才跳转。
+展开「查看单项候选与余量」核对。航班 ticketPrice 和列车方案 price 为每人参考价，航段余量不保证多人同价，列车 quantity 为空时余票未知。单向实查的酒店 price 仅为展示价，房型、计价单位、税费、可订库存和整段含税总价待核实。掩码保留原串，缺价和零值不作为有效报价。上游返回至少十项或明确有后页时，报告提示可能截断。门店编号本身不足以证明城市和日期。链接核验规则见下文。页面离线打开，点击才跳转。
 
 ### 途牛
 
@@ -71,7 +100,7 @@ uv run trip-copilot probe --provider fliggy --require-key --depart 2027-01-08 --
 
 |来源|启用条件与可查范围|证据限度|
 |---|---|---|
-|fliggy|预先安装并批准的飞猪 Node CLI，查[航班](https://raw.githubusercontent.com/alibaba-flyai/flyai-skill/main/skills/flyai/references/search-flight.md)、[列车](https://raw.githubusercontent.com/alibaba-flyai/flyai-skill/main/skills/flyai/references/search-train.md)和[酒店](https://raw.githubusercontent.com/alibaba-flyai/flyai-skill/main/skills/flyai/references/search-hotel.md)。程序不自动安装或登录。|成人起价只作线索。缺同价余量不保证两人可买，酒店列表价不能外推两晚。|
+|fliggy|预先安装并批准的飞猪 Node CLI，查[航班](https://raw.githubusercontent.com/alibaba-flyai/flyai-skill/main/skills/flyai/references/search-flight.md)、[列车](https://raw.githubusercontent.com/alibaba-flyai/flyai-skill/main/skills/flyai/references/search-train.md)和[酒店](https://raw.githubusercontent.com/alibaba-flyai/flyai-skill/main/skills/flyai/references/search-hotel.md)。程序不自动安装或登录。|成人起价只作线索。缺同价余量不保证两人可买，酒店列表价只用于预计预算，不能证明整住实价。|
 |tuniu|预先获得[途牛查询权限](https://open.tuniu.com/mcp/docs/guide/mcp-auth.html)，配置已有的 OAuth 令牌 `TUNIU_ACCESS_TOKEN`。仅查[航班](https://open.tuniu.com/mcp/docs/apidoc/mcp/flightMCP.html)、[列车](https://open.tuniu.com/mcp/docs/apidoc/mcp/trainMCP.html)和[住宿](https://open.tuniu.com/mcp/docs/apidoc/mcp/hotelMCP.html)单品。|只用同舱同席价税与余量。铁路缺币种时仅作参考。明确的 0 代表售罄，未知数量保留为空。绝不创建套餐会话。|
 |rollinggo|预先配置 ROLLINGGO_API_KEY，通过[酒店跳转模式](https://docs.rollinggo.store/zh/guides/tools)查门店和具体价计划。|首夜价只作线索，含税间夜均价×间夜只作估算。核对房间容量、含早、取消截止和最晚留房，不能从最早入住推断最后留房。|
 |amap|已有[高德驾车路径](https://lbs.amap.com/api/webservice/guide/api/newroute)查询权限和 TRIP_AMAP_KEY，显式使用 `--provider amap --routes outputs/routes.json`。|只读取驾驶时间和出租车预估费，按车算，不知道费用时保留缺项。与手填同一覆盖不允许重复。|

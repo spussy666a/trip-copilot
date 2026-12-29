@@ -749,7 +749,7 @@ async def launch_report(case, tmp_path, monkeypatch):
         cache_dir=tmp_path,
         timeout=0.3 if case == "batch" else 2,
     )
-    assert len(entered) == {"rejected": 0, "failed": 1}.get(case, 2)
+    assert len(entered) == {"rejected": 0, "failed": 1, "batch": 1}.get(case, 2)
     return report
 
 

@@ -830,3 +830,30 @@ def test_live_trials_create_routes_only_for_examined_pairs():
     assert len(results) == 4000
     assert all(not c.excluded and c.expires_at > NOW for c in results)
     assert len(builder.routes) <= 600
+
+
+def test_reserve_ranking_4000_and_nearest_without_breaking_hard_constraints():
+    from trip_copilot.engine.ranking import budget_picks
+
+    sample = many_offers(22, 12)
+    sample.transfers.clear()
+    sample.query.budget_fen = 100
+    for item in (*sample.transports, *sample.stays):
+        item.quote.basis, item.quote.available, item.quote.tax_included = "lead", None, None
+    sample.transports[0].quote.available = 0
+    report = build_report(sample, NOW)
+    assert len(report.combinations) == 4000
+    comparable = [c for c in report.combinations if c.budget.main_fen]
+    assert len(comparable) == 4000
+    assert not report.recommended_ids
+    assert report.budget_recommended_ids == [report.selected_id]
+    choice = next(c for c in comparable if c.id == report.selected_id)
+    assert choice.budget.main_fen == min(c.budget.main_fen for c in comparable)
+    assert choice.out_id != sample.transports[0].quote.id
+    assert not budget_picks(comparable, 0.5, None, verified_only=True)
+    assert all(c.total_fen is None and c.budget.transport_minutes > 0 for c in comparable)
+    low = budget_picks(comparable, 0.5, 100, low=True)
+    assert len(low) == 1
+    assert next(c.budget.low_fen for c in comparable if c.id == low[0]) == min(
+        c.budget.low_fen for c in comparable
+    )

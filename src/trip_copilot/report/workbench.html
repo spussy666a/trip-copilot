@@ -41,6 +41,7 @@
     <textarea id="rerun-command" aria-label="重查命令" rows="2" readonly></textarea>
   </section>
   <section id="current" aria-label="当前选择">
+    <div class="ribbon"><b id="headline"></b><span id="coverage-count"></span></div>
     <div class="hero">
       <div>
         <div class="hero-head">当前选择 <span id="evidence"></span></div>
@@ -53,23 +54,29 @@
         <div id="delta"></div>
       </div>
       <div>
-        <div class="hero-head">预计门到门 <span id="duration-label"></span></div>
+        <div class="hero-head">往返历时 <span id="duration-label"></span></div>
         <strong id="duration"></strong>
         <div id="ticket-time"></div>
       </div>
       <div>
-        <div class="hero-head">预计抵达</div>
+        <div class="hero-head">到达时间</div>
         <div id="arrival"></div>
       </div>
     </div>
     <div class="ribbon"><span id="fresh"></span><a href="#bill">查看账单 ↓</a></div>
   </section>
+  <div id="assumptions" class="notice" hidden></div>
   <div class="notice">
     <span id="as-of"></span>
     价格和余量会变动。请在供应商页面核对当时的报价、库存与退改条款。
   </div>
   <div id="issues"></div>
   <section id="controls" class="panel">
+    <div class="filters">
+      <label>比较口径 <select id="scenario"><option value="main">主预留</option><option value="low">低口径</option></select></label>
+      <label><input type="checkbox" id="strict">仅看已核实</label>
+      <label>历时 <select id="time-basis"><option value="transport">往返交通（不含市内接驳）</option><option value="door">门到门（需完整耗时）</option></select></label>
+    </div>
     <div class="weights">
       <label for="weight">推荐偏好</label><output id="weight-value" for="weight"></output>
       <div class="range"><span>省钱</span><input type="range" id="weight" min="0" max="1" step="0.01"><span>省时</span></div>
@@ -83,12 +90,10 @@
     </div>
     <div id="budgets" role="group" aria-label="按预算筛选">
       <button data-budget="" aria-pressed="true">全部</button>
-      <button data-budget="within" id="within">已核实预算内 <b></b></button>
-      <button data-budget="reference">参考价低于预算（待核缺项） <b></b></button>
-      <button data-budget="over">已确认超预算 <b></b></button>
-      <button data-budget="unknown">价格未知 <b></b></button>
-      <button data-budget="estimated">含估算 <b></b></button>
-      <button data-budget="referenceHigh">参考小计达到或超过预算 <b></b></button>
+      <button data-budget="within" id="within"><span id="within-label">按预留在预算内</span> <b></b></button>
+      <button data-budget="possible">口径不同可能超预算 <b></b></button>
+      <button data-budget="over">按现有假设超预算 <b></b></button>
+      <button data-budget="unknown">待补价 <b></b></button>
       <p class="hint" id="budget-note"></p>
     </div>
   </section>
@@ -102,7 +107,7 @@
     <div class="column">
       <section class="panel" id="itinerary">
         <div class="heading"><h2>我的行程</h2><button class="quiet" id="unlock">全部解锁</button></div>
-        <p class="hint">锁定只固定选择，不占库存、不锁价。筛选或拖动滑块会保留当前选择。</p>
+        <p class="hint">锁定保留所选单项，不占库存、不锁价。</p>
         <div id="segments"></div>
         <div id="risk"></div>
       </section>
@@ -124,12 +129,12 @@
         <div class="heading"><h2>本次推荐</h2><small id="recommend-label"></small></div>
         <div id="recommendations"></div>
         <details><summary>推荐依据</summary>
-          <p>优先比较完整报价，其次是预计总额。只在同一组内对全团费用、去返门到门耗时分别归一化，再按偏好加权。相同时依次看风险提示数、金额、耗时和方案编号。缺项、硬冲突和过期方案不参与排名。</p>
+          <p>优先推荐预算内的完整报价，其次是含估算的总价和参考价预留。按组比较全团费用和所选往返历时，分别归一化后按偏好加权。组内历时不全时只按价格排序。相同时依次看风险提示数、金额、耗时和方案编号。缺项、硬冲突和过期方案不参与排名。</p>
         </details>
       </section>
       <section class="panel" id="plot">
         <div class="heading"><h2>费用与时间</h2><small id="plot-label"></small></div>
-        <canvas id="scatter" aria-label="横轴为往返门到门分钟，纵轴为全团费用。可点击散点，或使用下方列表选择。" role="img"></canvas>
+        <canvas id="scatter" aria-label="横轴为所选往返历时（分钟），纵轴为全团费用。可点击散点，或使用下方列表选择。" role="img"></canvas>
         <div id="legend"><span>● 飞机</span><span>■ 高铁</span><span>◆ 混搭</span><span>◎ 当前</span><span>★ 综合推荐</span></div>
         <p id="frontier" class="hint"></p>
       </section>

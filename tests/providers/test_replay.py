@@ -820,3 +820,43 @@ async def test_unexpected(snapshot, monkeypatch, response, status):
     monkeypatch.setattr(fliggy, "installed", lambda **_: reply)
     result = await run(snapshot, {"fliggy"})
     assert all(s.status == status and s.calls == 1 for s in result.provider_status.values())
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [
+        (httpx.ReadTimeout("slow"), "timeout"),
+        (TimeoutError(), "timeout"),
+        (RuntimeError(), "error"),
+        (None, "empty"),
+        (PermissionError(), "unauthorized"),
+        (Limited("60"), "limited"),
+    ],
+)
+async def test_five_route_stop_or_preserve_alternative(snapshot, monkeypatch, failure, expected):
+    from trip_copilot.engine.combine import build_report
+
+    calls = []
+
+    async def request(tool, args):
+        if not calls:
+            calls.append((tool, args))
+            if failure:
+                raise failure
+            return {"data": {"itemList": []}}
+        return await fake_flyai(calls)(tool, args)
+
+    monkeypatch.setattr(fliggy, "installed", lambda **_: request)
+    result = await run(snapshot, {"fliggy"})
+    assert result.provider_status["fliggy.flight.out"].status == expected
+    if expected in ("unauthorized", "limited"):
+        assert len(calls) == 1
+        assert sum(x.calls for x in result.provider_status.values()) == 1
+    else:
+        assert len(calls) == 5
+        report = build_report(result, datetime.now(CN))
+        assert report.budget_recommended_ids
+        rails = {t.quote.id for t in report.transports if t.mode == "rail"}
+        assert any(
+            c.budget.main_fen and {c.out_id, c.back_id} == rails for c in report.combinations
+        )

@@ -11,11 +11,14 @@ import subprocess
 from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote
+from time import monotonic
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+import httpx
 
 from ..cache import digest
 from ..config import FLIGGY_BUNDLE, FLIGGY_VERIFIED_NODE_MAJOR, validate_flyai
-from ..models import ProviderStatus, StayOffer, TransportOffer, parse_fen
+from ..models import LinkAudit, ProviderStatus, StayOffer, TransportOffer, parse_fen
 from .base import Page, QueryFailure, Runner, count, currency, local, matches, quote_id, route, rows
 from .mcp import Limited
 
@@ -403,52 +406,124 @@ def _price(item):
     return None if parse_fen(value) == 0 else value
 
 
-def safe_link(value, *, hotel=False):
-    """Accept only literal public routes. Never forward redirects or opaque parameters."""
-    if not isinstance(value, str):
-        return None
-    match = re.fullmatch(
-        r"https://((?:(?:www|hotel|sjipiao|train|h5)\.)?(?:fliggy|alitrip)\.com)(/.*)?",
-        value,
+_PUBLIC_HOST = re.compile(r"(?:(?:www|hotel|sjipiao|train|h5)\.)?(fliggy|alitrip)\.com")
+_HOTEL_PATH = re.compile(r"/hotel_detail2?\.htm")
+
+
+def _param(name):
+    key = name.lower()
+    if key in ("shid", "hotelid", "flightno", "trainno"):
+        return "product"
+    if key in ("checkindate", "checkoutdate", "depdate", "date"):
+        return "date"
+    if key in ("city", "cityname", "origin", "destination"):
+        return "city"
+    if re.search("sign|token|auth|session|key|cookie|credential", key):
+        return "signature"
+    if re.search("redirect|target|url|jump", key):
+        return "redirect"
+    return "other"
+
+
+def inspect_link(value, *, store=None, query=None):
+    """Only enum metadata survives a rejected URL. Never synthesize a product URL."""
+    present = isinstance(value, str) and bool(value)
+    audit = LinkAudit(
+        present=present,
+        domain="none",
+        path="none",
+        params=[],
+        reason="unsafe" if present else "missing",
     )
-    if not match:
-        return None
-    host, path = match.groups()
-    if not path or path == "/":
-        return f"https://{host}/"
+    if not present or len(value) > 8192 or re.search(r"[\x00-\x20\\\x7f]", value):
+        return None, audit
+    try:
+        url = urlsplit(value)
+        pairs = parse_qsl(url.query, keep_blank_values=True, max_num_fields=64, errors="strict")
+    except ValueError:
+        return None, audit
+    host = _PUBLIC_HOST.fullmatch(url.netloc)
+    audit.domain = host[1] if host else "other"
+    audit.path = (
+        "home"
+        if url.path in ("", "/")
+        else "hotel_detail"
+        if _HOTEL_PATH.fullmatch(url.path)
+        else "other"
+    )
+    audit.params = sorted({_param(k) for k, _ in pairs})
+    if "signature" in audit.params:
+        audit.reason = "signature"
+        return None, audit
+    if not host or not value.startswith("https://") or "#" in value or "redirect" in audit.params:
+        return None, audit
+    if audit.path == "home" and "?" not in value:
+        audit.reason = "home"
+        return f"https://{url.netloc}/", audit
+    audit.reason = "template"
+    if audit.path != "hotel_detail" or not url.netloc.startswith("hotel.") or not query:
+        return None, audit
+    params = dict(pairs)
+    audit.reason = "identity"
     if (
-        hotel
-        and host.startswith("hotel.")
-        and re.fullmatch(r"/hotel_detail2?\.htm\?(?ai:shid|hotelid)=[1-9][0-9]{0,17}", path)
+        len(params) != len(pairs)
+        or not re.fullmatch("[1-9][0-9]{0,17}", str(store))
+        or params.get("shid") != str(store)
     ):
-        return value
-    return None
+        return None, audit
+    audit.reason = "scope"
+    if params != {
+        "shid": str(store),
+        "cityName": query.destination,
+        "checkInDate": str(query.checkin),
+        "checkOutDate": str(query.checkout),
+    } or not re.fullmatch(
+        r"shid=\d+&cityName=(?:%[A-Fa-f0-9]{2}|[\u3400-\u9fffA-Za-z])+"
+        r"&checkInDate=[0-9-]+&checkOutDate=[0-9-]+",
+        url.query,
+    ):
+        return None, audit
+    audit.reason, audit.tier = "matched", "verified_deep_link"
+    return value, audit
+
+
+def safe_link(value, *, hotel=False):
+    return inspect_link(value)[0]
 
 
 def _hotel_identity(store, name, checkin, checkout):
     return ("hotel", store, name, str(checkin), str(checkout))
 
 
-def hotel_link(stay: StayOffer):
-    """Bind even cached links to this exact offer without using the shared property registry."""
-    link = safe_link(stay.quote.link, hotel=True)
+def hotel_link(stay: StayOffer, query):
+    link = stay.quote.link
     if not link or "?" not in link:
-        return link
-    store = link.partition("=")[2]
-    # Existing v2 identities use the API's original numeric or text representation.
+        return safe_link(link)
+    if stay.city != query.destination or (stay.checkin, stay.checkout) != (
+        query.checkin,
+        query.checkout,
+    ):
+        return None
+    store = link.partition("?shid=")[2].partition("&")[0]
+    verified, audit = inspect_link(link, store=store, query=query)
+    if audit.reason != "matched":
+        return None
     for value in (store, int(store)):
         identity = _hotel_identity(value, stay.hotel, stay.checkin, stay.checkout)
         if stay.quote.id == quote_id("fliggy", identity):
-            return link
+            return verified
     return None
 
 
-def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
+def parse_travel(page: Page, data, q, mode, direction, *, probe=False, audits=None):
     _check_business(data)
     ticket_example = ""
 
     def parse(item):
         nonlocal ticket_example
+        link, audit = inspect_link(item.get("jumpUrl") if isinstance(item, dict) else None)
+        if audits is not None:
+            audits.append(audit)
         (journey,) = rows(item, "journeys")
         if journey.get("journeyType") != "直达":
             page.reason = "仅保留直达班次"
@@ -489,7 +564,7 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
             ),
             price,
             unit="person",
-            link=safe_link(item.get("jumpUrl")),
+            link=link,
             reference_quantity=count(quantity),
             currency=currency(data, data["data"], item, journey, seg, default="CNY"),
         )
@@ -526,15 +601,32 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
         page.reason = " · ".join(filter(None, (page.reason, ticket_example)))
 
 
-def parse_hotels(page: Page, data, q):
+def parse_hotels(page: Page, data, q, *, audits=None):
     _check_business(data)
 
     def parse(item):
+        if not isinstance(item, dict):
+            if audits is not None:
+                audits.append(inspect_link(None)[1])
+            raise ValueError("酒店信息格式无效")
         identifiers = {k: v for k, v in item.items() if k.lower() in ("shid", "hotelid")}
         ids = [v for k, v in identifiers.items() if k.lower() == "shid"]
         store = ids[0] if len(ids) == 1 else None
         if any(str(v) != str(store) for v in identifiers.values()):
             store = None
+        link, audit = inspect_link(item.get("detailUrl"), store=store, query=q)
+        if audits is not None:
+            audits.append(audit)
+        if any(
+            item.get(key) and item[key] != expected
+            for key, expected in (
+                ("cityName", q.destination),
+                ("checkInDate", str(q.checkin)),
+                ("checkOutDate", str(q.checkout)),
+            )
+        ):
+            audit.reason, audit.tier = "scope", "channel_entry"
+            raise ValueError("酒店城市或日期不符")
         # The quote digest sorts mapping keys. Conflicts distinguish offers but never
         # establish a trusted scalar store number for a deep link or shared property.
         identity = store if store is not None else ("unverified", identifiers)
@@ -542,12 +634,18 @@ def parse_hotels(page: Page, data, q):
             "fliggy",
             _hotel_identity(identity, item["name"].strip(), q.checkin, q.checkout),
             _price(item),
-            link=safe_link(item.get("detailUrl"), hotel=True) if store is not None else None,
+            link=link,
             reference_quantity=count(item.get("quantity")),
             currency=currency(data, data["data"], item, default="CNY"),
         )
-        stay = StayOffer(quote=quote, hotel=item["name"], checkin=q.checkin, checkout=q.checkout)
-        quote.link = hotel_link(stay)
+        stay = StayOffer(
+            quote=quote,
+            hotel=item["name"],
+            city=q.destination,
+            checkin=q.checkin,
+            checkout=q.checkout,
+        )
+        quote.link = hotel_link(stay, q)
         page.offers.append(stay)
 
     items = rows(data["data"], "itemList")
@@ -556,11 +654,21 @@ def parse_hotels(page: Page, data, q):
     page.add_rows(items, parse)
 
 
-def _travel_request(run: Runner, mode, direction):
+async def _request(run, name, tool, args, parse, **options):
+    audits = []
+    run.started = monotonic()
+    page = await run.request(name, tool, args, lambda p, d: parse(p, d, audits), **options)
+    if status := run.status.get("fliggy." + name):
+        status.links = audits
+    return page
+
+
+async def _travel_request(run: Runner, mode, direction):
     q = run.query
     origin, dest, date, window = route(q, direction)
     start, end = window[:2], window[6:8]
-    return run.request(
+    return await _request(
+        run,
         f"{mode}.{direction}",
         "search-flight" if mode == "flight" else "search-train",
         {
@@ -571,7 +679,7 @@ def _travel_request(run: Runner, mode, direction):
             "dep-hour-start": start,
             "dep-hour-end": end,
         },
-        lambda p, d: parse_travel(p, d, q, mode, direction, probe=run.probe),
+        lambda p, d, a: parse_travel(p, d, q, mode, direction, probe=run.probe, audits=a),
         track_launch=isinstance(run.call, CLI),
         upstream_window=f"{start}-{end}",
     )
@@ -586,11 +694,12 @@ def _hotel_request(run: Runner):
     }
     if q.hotel_area:
         args["poi-name"] = q.hotel_area
-    return run.request(
+    return _request(
+        run,
         "hotel",
         "search-hotel",
         args,
-        lambda p, d: parse_hotels(p, d, q),
+        lambda p, d, a: parse_hotels(p, d, q, audits=a),
         hotel=True,
         track_launch=isinstance(run.call, CLI),
     )
@@ -606,13 +715,26 @@ async def collect(run: Runner):
             if run.allowed and "hotel" in run.allowed:
                 await _hotel_request(run)
     else:
-        requests = [
-            _travel_request(run, mode, direction)
-            for mode in dict.fromkeys(run.query.modes)
-            for direction in ("out", "back")
-        ]
-        requests.append(_hotel_request(run))
-        await asyncio.gather(*requests)
+        # Runner retries HTTP transports. FlyAI requests are single attempts, including
+        # when an injected transport reports an HTTP error instead of a CLI failure.
+        if run.call and not isinstance(run.call, CLI):
+            call = run.call
+
+            async def once(tool, args):
+                try:
+                    return await call(tool, args)
+                except httpx.TimeoutException:
+                    raise TimeoutError from None
+                except httpx.HTTPStatusError as exc:
+                    _failure(str(exc.response.status_code))
+                except httpx.ConnectError:
+                    raise QueryFailure("连接飞猪失败") from None
+
+            run.call = once
+        for mode in dict.fromkeys(run.query.modes):
+            for direction in ("out", "back"):
+                await _travel_request(run, mode, direction)
+        await _hotel_request(run)
     for status in run.status.values():
         if (
             status.calls

@@ -397,3 +397,122 @@ def test_strict_multiplication_overflow(sample, part):
     assert c.price_display_state == "unpriced"
     assert any("超过金额上限" in m for m in c.missing)
     assert all(0 < charge.amount_fen < MAX_FEN for charge in c.charges)
+
+
+@pytest.fixture
+def reference_trip(sample):
+    sample.query.bags_kg = [0, 0]
+    sample.transfers.clear()
+    for item in (*sample.transports, *sample.stays):
+        q = item.quote
+        q.basis, q.available, q.tax_included, q.tax_fen = "lead", None, None, None
+        q.amount_fen = 40000
+    room = sample.stays[0]
+    room.quote.amount_fen, room.quote.unit = 29700, "unknown"
+    room.room = room.plan = room.capacity = None
+    return sample
+
+
+def test_budget_is_separate_from_strict_evidence(reference_trip):
+    c = one(reference_trip)
+    assert c.total_fen is c.balance_fen is None and c.estimated_fen == 0
+    assert c.price_display_state == "reference_only" and c.group == "pending"
+    b = c.budget
+    assert (b.main_fen, b.low_fen) == (323400, 213700)
+    assert sum(x.main_fen for x in b.lines) == b.main_fen
+    assert sum(x.low_fen for x in b.lines) == b.low_fen
+    assert all(x.source and x.formula and x.unit for x in b.lines)
+    assert b.transport_minutes > 0 and c.out_minutes is c.back_minutes is None
+    assert "2026-12-05" in str(b.assumptions) and "按晚" in str(b.assumptions)
+    assert not c.charges and not c.excluded
+
+
+@pytest.mark.parametrize(
+    "km,tax,fee,expected,low",
+    [
+        (800, None, None, 295400, 213700),
+        (801, False, None, 323400, 293700),
+        (900, True, 20000, 243400, 213700),
+        (500, False, 9000, 279400, 249700),
+        (500, None, 9000, 279400, 213700),
+    ],
+)
+def test_budget_per_adult_and_leg(reference_trip, km, tax, fee, expected, low):
+    reference_trip.query.flight_km = km
+    for t in reference_trip.transports:
+        t.quote.tax_included, t.quote.tax_fen = tax, fee
+    b = one(reference_trip).budget
+    assert (b.main_fen, b.low_fen) == (expected, low)
+
+
+def test_budget_transfer_credit_and_train(reference_trip):
+    s = reference_trip
+    for t in s.transports:
+        t.mode = "rail"
+    s.query.transfer_reserve_fen = 24003
+    s.transfers = [Transfer(slot="out_start", amount_fen=1200, unit="person")]
+    b = one(s).budget
+    assert b.main_fen == 160000 + 59400 + 2400 + 18002
+    assert b.low_fen == 160000 + 29700 + 2400 + 18002
+    assert not any("燃油" in x.formula for x in b.lines)
+    s.stays[0].quote.unit = "room_night"
+    assert one(s).budget.low_fen == b.main_fen
+
+
+def test_budget_round_trip_bundle(reference_trip):
+    s = reference_trip
+    quote = s.transports[0].quote.model_copy(
+        update={"id": "through", "unit": "group", "amount_fen": 150000}
+    )
+    s.bundles = [
+        Bundle(
+            quote=quote, out_id="out1", back_id="back1", includes_transfers=["out_start", "out_end"]
+        )
+    ]
+    c = next(c for c in build_report(s, NOW).combinations if c.bundle_id)
+    assert (c.budget.main_fen, c.budget.low_fen) == (301400, 191700)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "masked",
+        "zero",
+        "currency",
+        "expired",
+        "stock",
+        "capacity",
+        "hold",
+        "window",
+        "missing",
+        "sold",
+        "future",
+    ],
+)
+def test_no_budget_for_incomplete_or_impossible_trip(reference_trip, fault):
+    s = reference_trip
+    q = s.transports[0].quote
+    if fault == "masked":
+        q.raw_price, q.amount_fen = "9xx", None
+    elif fault == "zero":
+        q.amount_fen = 0
+    elif fault == "currency":
+        q.currency = None
+    elif fault == "expired":
+        q.expires_at = NOW
+    elif fault in ("stock", "sold"):
+        q.available = int(fault == "stock")
+    elif fault == "capacity":
+        s.stays[0].capacity = 1
+    elif fault == "hold":
+        s.stays[0].hold_until = s.transports[0].arrive_at
+    elif fault == "window":
+        s.query.out_window = "19:00-21:00"
+    elif fault == "future":
+        q.observed_at = NOW + timedelta(minutes=1)
+    else:
+        s.transports.pop()
+    report = build_report(s, NOW)
+    b = report.combinations[0].budget
+    assert b.main_fen is b.low_fen is None and b.subtotal_fen
+    assert (b.missing or b.blocked) and not report.budget_recommended_ids

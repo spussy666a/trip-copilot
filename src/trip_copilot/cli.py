@@ -178,6 +178,12 @@ def plan(
     arrive_by: str | None = None,
     hotel_by: str | None = typer.Option(None, help="最晚到店时间，须含日期和时区"),
     budget: str | None = None,
+    require_key: bool = typer.Option(False, "--require-key", help="飞猪查询必须使用本机个人凭据"),
+    flight_km: int | None = typer.Option(None, help="单程直飞公里数，未填按长航段预留"),
+    fund: str | None = typer.Option(None, help="每成人每航段民航发展基金，元"),
+    short_fuel: str | None = typer.Option(None, help="不超过 800 公里燃油预留，元"),
+    long_fuel: str | None = typer.Option(None, help="超过 800 公里燃油预留，元"),
+    transfer_reserve: str | None = typer.Option(None, help="全团四段接驳预留总额，元"),
     mock: bool = False,
     offline: bool = False,
     no_llm: bool = typer.Option(False, "--no-llm"),
@@ -198,7 +204,21 @@ def plan(
         if budget is not None and parse_fen(budget) is None:
             raise ValueError("budget 应为非负人民币金额")
         enabled = set(provider)
-        channels(enabled)
+        selected = channels(enabled)
+        if require_key and ("fliggy" not in selected or offline or mock):
+            raise ValueError("--require-key 仅适用于启用飞猪的在线查询")
+        reserves = {}
+        for name, value in (
+            ("fund", fund),
+            ("short_fuel", short_fuel),
+            ("long_fuel", long_fuel),
+            ("transfer_reserve", transfer_reserve),
+        ):
+            if value is not None:
+                amount = parse_fen(value)
+                if amount is None:
+                    raise ValueError("预留应为非负人民币金额")
+                reserves[name + "_fen"] = amount
         if output and output.suffix.lower() != ".html":
             raise ValueError("output 应为新的 .html 文件")
         if mock and input_file is None:
@@ -230,9 +250,13 @@ def plan(
                 arrive_by=arrive_by,
                 hotel_by=hotel_by,
                 budget_fen=parse_fen(budget),
+                flight_km=flight_km,
+                **reserves,
             ),
             mock,
         )
+        if "fliggy" in selected and not offline and s.query.depart <= datetime.now(CN).date():
+            raise ValueError("飞猪在线查询需要未来去返日期")
         for path in extra_files:
             s = supplement(s, path)
         if s.demo and enabled:
@@ -269,14 +293,20 @@ def plan(
                 enabled=enabled,
                 offline=offline,
                 cache_dir=cache_dir,
+                require_key=require_key,
                 routes=route_data if routes else [],
             )
         )
+        if payload is None:
+            typer.echo("本机未检测到 FLYAI_API_KEY，调用 0 次，未使用体验模式。", err=True)
+            raise typer.Exit(3)
         payload.has_local_offers = bool(s.transports or s.stays or s.bundles)
         html = render(payload)
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf-8", newline="\n") as f:
             f.write(html)
+    except typer.Exit:
+        raise
     except FileExistsError:
         typer.echo("output 已存在，换一个文件名以保留旧报告", err=True)
         raise typer.Exit(1)
@@ -287,6 +317,10 @@ def plan(
         typer.echo("报告生成失败，请检查输入与输出目录", err=True)
         raise typer.Exit(1)
     typer.echo(f"{len(payload.combinations)} 组 · {target}")
+    for name, status in payload.provider_status.items():
+        if name.startswith("fliggy."):
+            count = status.calls if status.calls is not None else "未确认"
+            typer.echo(f"{name} · {status.status} · 调用 {count}")
     if open_report:
         webbrowser.open(target.resolve().as_uri())
     if not (payload.transports or payload.stays or payload.bundles):

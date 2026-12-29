@@ -82,6 +82,7 @@ async def probe(
             "票价仅供参考，航段余量不代表同价库存，列车余量未知时不能推断有票或售罄。",
             "酒店展示价仅供参考，计价单位、房型、税费、可订库存和整段含税总价均未知。",
         ]
+    report.issues.insert(0, "缺返程，请运行 plan 往返查询。")
     return report
 
 
@@ -92,8 +93,9 @@ async def generate(
     offline: bool,
     cache_dir: Path,
     routes=(),
-    timeout: float = 14.0,
-) -> TripReportPayload:
+    timeout: float | None = None,
+    require_key: bool = False,
+) -> TripReportPayload | None:
     from .engine.combine import build_report
     from .providers import collect, flyai_access
     from .providers.amap import collect_routes
@@ -101,6 +103,10 @@ async def generate(
     if snapshot.demo and enabled:
         raise ValueError("演示不能启用在线查询")
     selected = channels(enabled)
+    if require_key and ("fliggy" not in selected or offline):
+        raise ValueError("需要飞猪在线查询")
+    if timeout is None:
+        timeout = 45.0 if "fliggy" in selected else 14.0
     requested = sorted(
         provider if provider == "amap" else f"{provider}.{part}"
         for provider, parts in selected.items()
@@ -113,6 +119,9 @@ async def generate(
         if sources:
             # Validate this run before starting any tasks. A replay's old status is only data.
             access = flyai_access() if "fliggy" in selected else None
+
+            if require_key and not access.key:
+                return None
 
             async def pull():
                 return await collect(
@@ -165,6 +174,7 @@ async def generate(
         current = Snapshot.model_validate(current.model_dump())
     report = build_report(current, datetime.now(CN))
     report.requested_sources = requested
+    report.require_key = require_key
     if not report.transports:
         report.issues.append("没有交通候选，请核对日期、时窗和已启用来源。")
     if not report.stays:

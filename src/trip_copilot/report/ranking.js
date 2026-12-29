@@ -36,7 +36,7 @@ function comparisonIndex(data) {
         if (c.excluded.length) group = "excluded";
         else if (group !== "excluded" && (data.legacy || time == null || c.total_fen == null ||
                     c.missing.length || !out || !back || !stay)) group = "pending";
-        meta.set(c, {out, back, stay, bundle, sales, expiry, time, group,
+        meta.set(c, {out, back, stay, bundle, sales, expiry, time, door: time, group, original: group, price: c.total_fen,
             late: late.has(c.out_id) || late.has(c.back_id)});
     }
     function groupOf(c, now) {
@@ -67,59 +67,102 @@ function comparisonIndex(data) {
         if (c.price_display_state === "estimated") return "estimated";
         return "unknown";
     }
+    const price = c => meta.get(c).price;
+    const duration = c => meta.get(c).time ?? Infinity;
     function compare(a, b) {
-        return a.warnings.length - b.warnings.length || a.total_fen - b.total_fen
-            || meta.get(a).time - meta.get(b).time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        return a.warnings.length - b.warnings.length || price(a) - price(b)
+            || duration(a) - duration(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     }
     function rank(items, weight) {
         if (!items.length) return null;
-        const costOrder = items.slice().sort((a, b) => a.total_fen - b.total_fen ||
-            meta.get(a).time - meta.get(b).time || compare(a,b));
-        let cheapest = costOrder[0], quickest = costOrder[0], slow = 0;
+        const ordered = items.slice().sort((a,b) => price(a) - price(b) || duration(a) - duration(b) || compare(a,b));
+        const timed = ordered.filter(c => Number.isFinite(duration(c)));
+        const cheapest = items.reduce((a,b) => (price(a) - price(b) || compare(a,b)) <= 0 ? a : b);
+        const quickest = timed.reduce((a,b) => !a || (duration(b) - duration(a) || compare(b,a)) < 0 ? b : a, null);
         const frontier = [], dominated = new Map();
-        for (const c of costOrder) {
-            const t = meta.get(c).time;
-            slow = Math.max(slow, t);
-            if (c.total_fen === cheapest.total_fen && compare(c, cheapest) < 0) cheapest = c;
-            if (t < meta.get(quickest).time || (t === meta.get(quickest).time &&
-                    compare(c, quickest) < 0)) quickest = c;
+        let slow = 0;
+        for (const c of timed) {
+            slow = Math.max(slow, duration(c));
             const last = frontier.at(-1);
-            if (!last || t < meta.get(last).time ||
-                    (t === meta.get(last).time && c.total_fen === last.total_fen)) frontier.push(c);
+            if (!last || duration(c) < duration(last) ||
+                    (duration(c) === duration(last) && price(c) === price(last))) frontier.push(c);
             else dominated.set(c, last);
         }
-        const low = cheapest.total_fen, fast = meta.get(quickest).time;
-        const range = costOrder.at(-1).total_fen - low || 1, span = slow - fast || 1;
+        const low = price(cheapest), high = price(ordered.at(-1)), fast = quickest ? duration(quickest) : null;
         const scores = new Map();
         for (const c of items) {
-            const score = (1 - weight) * ((c.total_fen - low) / range)
-                + weight * ((meta.get(c).time - fast) / span);
+            const cost = (price(c) - low) / (high - low || 1);
+            const score = timed.length !== items.length ? cost :
+                (1 - weight) * cost + weight * ((duration(c) - fast) / (slow - fast || 1));
             scores.set(c, Math.round(score * 1e12));
         }
         items.sort((a,b) => scores.get(a) - scores.get(b) || compare(a,b));
         const picks = new Map();
         for (const [c, name] of [[items[0], "综合推荐"], [cheapest, "省钱"], [quickest, "省时"]]) {
+            if (!c) continue;
             if (!picks.has(c)) picks.set(c, []);
             picks.get(c).push(name);
         }
-        return {items, frontier, dominated, picks, low, high: costOrder.at(-1).total_fen, fast, slow};
+        return {items, frontier, dominated, picks, low, high, fast, slow};
     }
     function filter(filters, locks, weight, now) {
-        const groups = {complete: [], estimated: [], pending: [], excluded: [], expired: []};
+        const groups = {complete: [], estimated: [], budget: [], pending: [], excluded: [], expired: []};
         const visible = new Set();
-        const counts = {within: 0, reference: 0, over: 0, unknown: 0, estimated: 0, referenceHigh: 0};
+        const counts = {within: 0, possible: 0, reference: 0, over: 0, unknown: 0, estimated: 0, referenceHigh: 0};
         const mode = filters.budget || (filters.within ? "within" : "");
+        const limit = data.query.budget_fen;
+        let comparable = 0, verified = 0, closest;
+        const scenario = filters.scenario;
         for (const c of data.combinations) {
+            const m = meta.get(c), b = c.budget;
+            m.group = m.original;
+            m.time = scenario && !filters.door && b ? b.transport_minutes : m.door;
+            m.price = c.total_fen;
+            m.reserve = false;
+            if (scenario && !data.legacy && b) {
+                if (b.main_fen != null && !c.excluded.length && m.out && m.back && m.stay && m.expiry > now) {
+                    if (m.group === "pending") m.group = "budget";
+                    if (c.total_fen == null) {
+                        m.reserve = true;
+                        m.price = scenario === "low" ? b.low_fen : b.main_fen;
+                    }
+                } else if (m.group !== "excluded") {
+                    m.group = "pending";
+                    m.price = null;
+                }
+            }
             if (!allowed(c, filters, locks, now)) continue;
             const group = groupOf(c, now);
-            const category = budgetGroup(c, group);
+            const eligible = ["complete", "estimated", "budget"].includes(group) && price(c) != null;
+            if (eligible) comparable++;
+            if (group === "complete") verified++;
+            if (filters.strict && group !== "complete") continue;
+            let category = budgetGroup(c, group);
+            if (scenario && !data.legacy && limit != null) {
+                category = !eligible ? (group === "pending" ? "unknown" : null)
+                    : price(c) <= limit ? "within" : m.reserve && b.low_fen <= limit ? "possible" : "over";
+                if (eligible && price(c) > limit && (!closest ||
+                    (price(c) - price(closest) || compare(c, closest)) < 0)) closest = c;
+            }
             if (category) counts[category]++;
             if (mode && mode !== category) continue;
             groups[group].push(c);
             visible.add(c);
         }
-        const ranks = {complete: rank(groups.complete, weight), estimated: rank(groups.estimated, weight)};
-        return {groups, ranks, visible, counts, best: ranks.complete || ranks.estimated};
+        const rankedGroups = ["complete", "estimated", "budget"];
+        const ranks = Object.fromEntries(rankedGroups.map(k => [k, rank(groups[k], weight)]));
+        let best = ranks.complete || ranks.estimated || ranks.budget;
+        let nearest = null;
+        if (scenario && limit != null && (!mode || mode === "within")) {
+            const within = rankedGroups.map(k => groups[k].filter(c => price(c) <= limit)).find(g => g.length);
+            if (within) best = rank(within, weight);
+            else if (closest) {
+                nearest = closest;
+                best = rank([closest], weight);
+                best.picks.set(closest, ["最接近预算"]);
+            }
+        }
+        return {groups, ranks, visible, counts, best, comparable, verified, nearest};
     }
-    return {meta, ids, offers, filter, groupOf};
+    return {meta, ids, offers, filter, groupOf, price};
 }

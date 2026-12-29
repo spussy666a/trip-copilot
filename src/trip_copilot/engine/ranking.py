@@ -91,3 +91,57 @@ def recommend(combinations: list[Combination], weight: float) -> list[str]:
             if result.id not in recommended:
                 recommended.append(result.id)
     return recommended
+
+
+def budget_picks(
+    combinations: list[Combination],
+    weight: float,
+    limit: int | None,
+    *,
+    low=False,
+    verified_only=False,
+) -> list[str]:
+    """Keep the strict ranking untouched. Compare only within the selected scenario."""
+    candidates = [
+        c
+        for c in combinations
+        if c.budget
+        and c.budget.main_fen is not None
+        and (not verified_only or c.group == "complete")
+    ]
+    if not candidates:
+        return []
+
+    def price(c):
+        if c.total_fen is not None:
+            return c.total_fen
+        return c.budget.low_fen if low else c.budget.main_fen
+
+    def duration(c):
+        return c.budget.transport_minutes
+
+    def tie(c):
+        return len(c.warnings), price(c), duration(c), c.id
+
+    if limit is not None:
+        within = [c for c in candidates if price(c) <= limit]
+        if not within:
+            return [min(candidates, key=lambda c: (price(c), tie(c))).id]
+        candidates = within
+    candidates = (
+        [c for c in candidates if c.group == "complete"]
+        or [c for c in candidates if c.group == "estimated"]
+        or candidates
+    )
+    cheap = min(candidates, key=lambda c: (price(c), tie(c)))
+    fast = min(candidates, key=lambda c: (duration(c), tie(c)))
+    spread = max(map(price, candidates)) - price(cheap) or 1
+    span = max(map(duration, candidates)) - duration(fast) or 1
+
+    def score(c):
+        cost = (price(c) - price(cheap)) / spread
+        time = (duration(c) - duration(fast)) / span
+        return int(((1 - weight) * cost + weight * time) * 1e12 + 0.5), tie(c)
+
+    best = min(candidates, key=score)
+    return list(dict.fromkeys([best.id, cheap.id, fast.id]))

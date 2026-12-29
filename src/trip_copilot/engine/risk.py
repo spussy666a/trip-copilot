@@ -235,6 +235,8 @@ def _check_arrival(
             f"高危 · 到店晚于最晚留房时间 {stay.hold_until.astimezone(CN):%m-%d %H:%M} · {stay.quote.source}"
         )
     if hotel_at is None:
+        if earliest.date() > query.checkout:
+            risk.excluded.append("最早出站已超过退房日期")
         if not _staffed(stay) and (earliest.time() >= time(23) or earliest.date() > query.checkin):
             risk.verify("深夜抵达，需确认凌晨留房和接驳")
         return

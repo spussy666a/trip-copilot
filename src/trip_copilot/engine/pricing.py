@@ -1,14 +1,20 @@
 """Quote-local arithmetic. No price, tax, stock or baggage lookup by product name."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
+from math import ceil
 from typing import TypedDict
 
 from ..models import (
     MAX_FEN,
+    BudgetBill,
+    BudgetLine,
     Bundle,
     Charge,
+    Combination,
     PriceDisplayState,
     Quote,
+    Snapshot,
     StayOffer,
     Transfer,
     TransportOffer,
@@ -241,3 +247,205 @@ def price_transfer(query: TripQuery, transfer: Transfer) -> Bill:
         f"{yuan(transfer.amount_fen)} 元 × {factor} {unit} · {observed}",
     )
     return bill
+
+
+def _reserve_product(query: TripQuery, product: Product, flights: int) -> tuple[BudgetLine, ...]:
+    q, label = product.quote, product_label(product)
+    room = isinstance(product, StayOffer)
+    nightly = room and product.nightly_fen and (q.unit != "group" or q.amount_fen is None)
+    if q.currency != "CNY" or coverage_error(query, product):
+        return ()
+    lines = []
+    source = f"{q.source} · {q.id} · {q.observed_at.isoformat()}"
+
+    def add(name, unit, formula, main, low=None, note=""):
+        if main > MAX_FEN:
+            raise OverflowError
+        lines.append(
+            BudgetLine(
+                label=name,
+                source=source,
+                unit=unit,
+                formula=formula,
+                main_fen=main,
+                low_fen=main if low is None else low,
+                assumption=note,
+            )
+        )
+
+    try:
+        if nightly:
+            if len(product.nightly_fen) != query.nights or not all(product.nightly_fen):
+                return ()
+            factor = query.rooms * query.nights
+            for i, price in enumerate(product.nightly_fen, 1):
+                add(
+                    f"住宿第 {i} 晚",
+                    "每间",
+                    f"{yuan(price)} 元 × {query.rooms} 间",
+                    price * query.rooms,
+                )
+        else:
+            price = q.amount_fen
+            if not price or q.unit == "first_night" and query.nights > 1:
+                return ()
+            low, note = None, ""
+            if q.unit == "group":
+                factor, unit, formula = 1, "全团", "整单计 1 次"
+            elif q.unit == "person" or not room and q.unit == "unknown":
+                factor, unit, formula = query.adults, "每人", f"{query.adults} 人"
+                if q.unit == "unknown":
+                    note = "票价单位待核，暂按每人计算"
+            elif room:
+                factor, unit = query.rooms * query.nights, "每间每晚"
+                formula = f"{query.rooms} 间 × {query.nights} 晚"
+                if q.unit == "unknown":
+                    low = price * query.rooms
+                    note = "住宿按参考起价按晚预留，具体房型与库存未核。低口径按每间整住价"
+            else:
+                return ()
+            add(label, unit, f"{yuan(price)} 元 × {formula}", price * factor, low, note)
+
+        if q.tax_included is not True:
+            unknown = q.tax_included is None
+            if q.tax_fen is not None:
+                fee = q.tax_fen * factor
+                add(
+                    label + "税费",
+                    "按报价单位",
+                    f"{yuan(q.tax_fen)} 元 × {factor}",
+                    fee,
+                    0 if unknown else fee,
+                    "税费是否另付待核，低口径假设已含" if unknown else "",
+                )
+            elif flights:
+                short = query.flight_km is not None and query.flight_km <= 800
+                fuel = query.short_fuel_fen if short else query.long_fuel_fen
+                distance = "≤800 km" if short else ">800 km"
+                fee = (query.fund_fen + fuel) * query.adults * flights
+                add(
+                    label + "机建燃油预留",
+                    "成人每航段",
+                    f"（民航发展基金 {yuan(query.fund_fen)} + 燃油 {yuan(fuel)}）元 × {query.adults} 人 × {flights} 段",
+                    fee,
+                    0 if unknown else fee,
+                    f"境内成人直飞按 {distance} 档预留，参考 2026-12-05 起售口径，可调整，非实收。"
+                    + ("低口径假设已含" if unknown else "明示另付，两口径均保留"),
+                )
+        if not room and max(query.bags_kg):
+            allowance = product.included_kg if isinstance(product, TransportOffer) else None
+            included = q.baggage_included if allowance is None else allowance >= max(query.bags_kg)
+            if not included and q.baggage_fen is not None:
+                add(label + "托运行李", "全团", f"{yuan(q.baggage_fen)} 元 × 1", q.baggage_fen)
+    except OverflowError:
+        return ()
+    return tuple(lines)
+
+
+class BudgetPricing:
+    """Share immutable price lines across combinations, independent of strict totals."""
+
+    def __init__(self, snapshot: Snapshot, now: datetime):
+        self.query = query = snapshot.query
+        self.now = now
+        self.products = {
+            x.quote.id: x for x in (*snapshot.transports, *snapshot.stays, *snapshot.bundles)
+        }
+        self.lines = {}
+        for key, item in self.products.items():
+            if isinstance(item, Bundle):
+                flights = sum(
+                    self.products[k].mode == "flight" for k in (item.out_id, item.back_id)
+                )
+            else:
+                flights = int(isinstance(item, TransportOffer) and item.mode == "flight")
+            self.lines[key] = _reserve_product(query, item, flights)
+        self.transfers = {}
+        share, extra = divmod(query.transfer_reserve_fen, 4)
+        self.reserves = {}
+        for i, label in enumerate(SLOTS.values()):
+            amount = share + int(i < extra)
+            self.reserves[label] = BudgetLine(
+                label=label,
+                source="可调预算假设",
+                unit="全团每段",
+                formula=f"{yuan(query.transfer_reserve_fen)} 元按四段均分，余分按顺序分配",
+                main_fen=amount,
+                low_fen=amount,
+                assumption="接驳只为缺价段预留，已有报价优先",
+            )
+
+    def bill(self, c: Combination) -> BudgetBill:
+        lines, missing, notes = [], [], []
+        blocked = list(c.excluded)
+        bundle = self.products.get(c.bundle_id)
+        keys = [(c.bundle_id, "联票")] if bundle else [(c.out_id, "去程"), (c.back_id, "返程")]
+        if not bundle or not bundle.stay_id:
+            keys.append((c.stay_id, "住宿"))
+        for key, label in keys:
+            if not key or not self.lines[key]:
+                missing.append(f"请补充{label}的完整人民币正价及适用范围")
+                continue
+            product = self.products[key]
+            q = product.quote
+            if q.observed_at > self.now:
+                blocked.append(label + "采价时间在未来")
+            if q.tax_included is not True and q.tax_fen is None and isinstance(product, StayOffer):
+                notes.append("房费税费待核，未另计未知附加费")
+            if q.available is None:
+                notes.append("按同价计算，同价库存待核")
+            lines.extend(self.lines[key])
+        if c.expires_at and c.expires_at <= self.now:
+            blocked.append("报价已过期")
+        if c.known_fen is None:
+            blocked.append("费用超出金额上限")
+        if any("采集时间在未来" in w for w in c.warnings):
+            blocked.append("接驳采集时间在未来")
+        minutes = None
+        if c.out_id and c.back_id:
+            legs = [self.products[k] for k in (c.out_id, c.back_id)]
+            minutes = sum(ceil((t.arrive_at - t.depart_at).total_seconds() / 60) for t in legs)
+            if any(t.mode == "flight" for t in legs):
+                notes.append(
+                    "额外托运费用未覆盖，请核对额度"
+                    if max(self.query.bags_kg)
+                    else "默认不另购托运行李，额外费用未覆盖"
+                )
+        priced = {x.label: x for x in c.charges if x.label in self.reserves}
+        for slot, label in SLOTS.items():
+            if bundle and slot in bundle.includes_transfers:
+                continue
+            if charge := priced.get(label):
+                if id(charge) not in self.transfers:
+                    self.transfers[id(charge)] = BudgetLine(
+                        label=label,
+                        source=charge.source,
+                        unit="按接驳报价",
+                        formula=charge.detail,
+                        main_fen=charge.amount_fen,
+                        low_fen=charge.amount_fen,
+                        assumption="接驳采用已给估算" if charge.estimated else "",
+                    )
+                lines.append(self.transfers[id(charge)])
+            elif not missing and not blocked:
+                lines.append(self.reserves[label])
+        main = sum(x.main_fen for x in lines)
+        low = sum(x.low_fen for x in lines)
+        if main > MAX_FEN:
+            blocked.append("预计合计超过金额上限")
+        complete = not (missing or blocked)
+        if not complete:
+            lines = [line for line in lines if not line.assumption]
+        subtotal = sum(line.main_fen for line in lines)
+        notes.extend(x.assumption for x in lines if x.assumption)
+        return BudgetBill(
+            lines=tuple(lines),
+            subtotal_fen=subtotal if 0 < subtotal <= MAX_FEN else None,
+            main_fen=main if complete else None,
+            low_fen=low if complete else None,
+            transport_minutes=minutes,
+            missing=tuple(missing),
+            blocked=tuple(blocked),
+            expires_at=c.expires_at,
+            assumptions=tuple(dict.fromkeys(notes)),
+        )

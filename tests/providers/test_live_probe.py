@@ -1,6 +1,8 @@
 """Offline contracts only. Never consult real credentials, tools or transports."""
 
 import asyncio
+import base64
+import html
 import json
 import os
 import sqlite3
@@ -11,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -235,7 +238,9 @@ def fake_flyai_process(monkeypatch, reply):
     monkeypatch.setenv("TUNIU_API_KEY", TOKEN)
     monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
     monkeypatch.setattr(
-        fliggy, "installed", lambda *, access, probe: fliggy.CLI("node", "local.cjs", access=access)
+        fliggy,
+        "installed",
+        lambda *, access, probe=False: fliggy.CLI("node", "local.cjs", access=access),
     )
 
     async def launch(node, entry, tool, *args, **kwargs):
@@ -302,7 +307,7 @@ def test_flyai_serial_prices_and_safe_output(monkeypatch, isolated):
         assert v in html
     assert "594.00 CNY" not in html and html.count('"total_fen":null') == 2
     assert html.count('"price_display_state":"reference_only"') == 2
-    assert "https://hotel.fliggy.com/hotel_detail2.htm?shid=1234" in html
+    assert "https://hotel.fliggy.com/hotel_detail2.htm?shid=1234" not in html
     assert "https://sjipiao.fliggy.com/" in html and "https://www.fliggy.com/" in html
     assert '"reference_quantity":1' in html and '"reference_quantity":null' in html
 
@@ -1309,3 +1314,150 @@ def test_probe_does_not_overwrite_foreign_bytes(monkeypatch):
     assert invoke_probe(target).exit_code == 1
     assert target.read_bytes() == b"other data"
     assert calls == ["searchLowestPriceFlight", "searchLowestPriceTrain"] and quota_count() == 2
+
+
+PLAN = [
+    "plan",
+    "--provider",
+    "fliggy",
+    "--require-key",
+    "--from",
+    "上海",
+    "--to",
+    "成都",
+    "--depart",
+    str(DAY),
+    "--return",
+    "2099-01-10",
+    "--adults",
+    "2",
+    "--rooms",
+    "1",
+    "--hotel-area",
+    "春熙路",
+    "--budget",
+    "4000",
+    "--output",
+    "round.html",
+]
+
+
+@pytest.mark.parametrize("key,exit_code", [(None, 3), (" invalid", 1), ("bad\n", 1)])
+def test_plan_missing_or_invalid_key_never_launches(key, exit_code, monkeypatch, isolated):
+    if key is not None:
+        monkeypatch.setenv(FLY, key)
+    monkeypatch.setattr(fliggy, "check_node_runtime", isolated)
+    result = CliRunner().invoke(app, PLAN)
+    assert result.exit_code == exit_code and "调用 0 次" in result.output
+    assert not Path("round.html").exists() and not Path(".cache").exists()
+
+
+def test_plan_registry_only_five_calls_and_no_encoded_echo(monkeypatch):
+    key = 'fixture-373"<>&+/%???~'
+    monkeypatch.setattr(sys.modules[__name__], "KEY", key)
+    variants = [
+        key,
+        json.dumps(key)[1:-1],
+        html.escape(key),
+        quote(key, safe=""),
+        quote(quote(key, safe=""), safe=""),
+        base64.b64encode(key.encode()).decode(),
+        base64.urlsafe_b64encode(key.encode()).decode(),
+    ]
+    assert len(set(variants)) == 7
+
+    def reply(tool):
+        result = fly_reply(tool)
+        item = result["data"]["itemList"][0]
+        if tool != "search-hotel":
+            seg = item["journeys"][0]["segments"][0]
+            if calls[-1][1]["--origin"] == "成都":
+                seg.update(
+                    depDateTime="2099-01-10 08:00",
+                    arrDateTime="2099-01-10 13:00",
+                    depStationName="成都",
+                    arrStationName="上海",
+                )
+            item["jumpUrl"] = "https://www.fliggy.com/?signature=" + variants[2]
+            seg["seatClassName"] = variants[len(calls)]
+        for v in variants:
+            row = json.loads(json.dumps(item))
+            if tool == "search-hotel":
+                row.update(name=v, detailUrl="https://hotel.fliggy.com/?secret=" + v)
+            else:
+                row["journeys"][0]["segments"][0]["depStationName"] = v
+            result["data"]["itemList"].append(row)
+        return result
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    monkeypatch.delenv(FLY)
+    reads = []
+
+    def registry(_, name):
+        reads.append(name)
+        return key, 1
+
+    monkeypatch.setitem(
+        sys.modules,
+        "winreg",
+        SimpleNamespace(
+            HKEY_CURRENT_USER=0,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            OpenKey=lambda *_: nullcontext(),
+            QueryValueEx=registry,
+        ),
+    )
+    result = CliRunner().invoke(app, PLAN)
+    assert result.exit_code == 0 and reads == [FLY]
+    assert [tool for tool, _ in calls] == ["search-flight"] * 2 + ["search-train"] * 2 + [
+        "search-hotel"
+    ]
+    for index, (_, args) in enumerate(calls[:4]):
+        expected = ("成都", "上海", "2099-01-10") if index % 2 else ("上海", "成都", str(DAY))
+        assert (args["--origin"], args["--destination"], args["--dep-date"]) == expected
+        assert (args["--dep-hour-start"], args["--dep-hour-end"]) == ("00", "23")
+    assert calls[-1][1] == {
+        "--dest-name": "成都",
+        "--check-in-date": str(DAY),
+        "--check-out-date": "2099-01-10",
+        "--poi-name": "春熙路",
+    }
+    files = [p.read_bytes() for p in Path(".").rglob("*") if p.is_file()]
+    for value in variants:
+        assert all(
+            value.encode() not in raw
+            for raw in [*files, result.output.encode(), str(calls).encode()]
+        )
+    report = flyai_export(Path("round.html").read_text(encoding="utf8"))
+    assert len(report["combinations"]) == 4 and report["budget_recommended_ids"]
+    assert sum(len(p["links"]) for p in report["provider_status"].values()) == 40
+    assert any(c["budget"]["main_fen"] == 323400 for c in report["combinations"])
+
+
+def test_probe_120_one_way_combinations(monkeypatch):
+    def reply(tool):
+        data = fly_reply(tool)
+        rows = data["data"]["itemList"]
+        for i in range(1, 10 if tool == "search-hotel" else 6):
+            row = json.loads(json.dumps(rows[0]))
+            if tool == "search-hotel":
+                row.update(name=f"测试旅馆{i}", shId=900 + i)
+            else:
+                row["journeys"][0]["segments"][0]["marketingTransportNo"] = (
+                    f"MU{5000 + i}" if tool == "search-flight" else f"G{700 + i}"
+                )
+            rows.append(row)
+        return data
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    assert result.exit_code == 0 and len(calls) == 3
+    exported = flyai_export(Path("probe.html").read_text(encoding="utf8"))
+    assert exported["one_way"] and len(exported["combinations"]) == 120
+    assert not exported["budget_recommended_ids"] and "缺返程，请运行 plan" in str(
+        exported["issues"]
+    )
+    assert all(
+        not c["back_id"] and c["budget"]["main_fen"] is None for c in exported["combinations"]
+    )

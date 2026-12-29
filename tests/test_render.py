@@ -281,6 +281,9 @@ def flyai_stay(payload, ids, link):
 
 def test_flyai_official_link_scope_and_tiers(payload):
     link = "https://hotel.alitrip.com/hotel_detail2.htm?shid=123"
+    link += (
+        f"&cityName=成都&checkInDate={payload.query.checkin}&checkOutDate={payload.query.checkout}"
+    )
     payload.transports[0].quote.source, payload.transports[0].quote.link = "fliggy", link
     payload.stays.append(flyai_stay(payload, {"shId": 123}, link))
     data = extract(render(payload))
@@ -307,6 +310,11 @@ def test_flyai_official_link_scope_and_tiers(payload):
 )
 def test_flyai_m1_hotel_identity(payload, ids, params, valid):
     link = "https://hotel.fliggy.com/hotel_detail.htm?" + params
+    if valid:
+        link = link.split("?")[0] + "?shid=1234"
+    link += (
+        f"&cityName=成都&checkInDate={payload.query.checkin}&checkOutDate={payload.query.checkout}"
+    )
     stay = flyai_stay(payload, ids, link)
     assert stay.quote.link == (link if valid else None)
     assert stay.property_key is None and stay.quote.amount_fen == 29700
@@ -374,10 +382,10 @@ const {chromium} = require("playwright-core");
         }
         console.log(JSON.stringify({samples, errors, external}));
     } finally { await browser.close(); }
-})().catch(() => {process.exitCode=1});
+})().catch(e => {console.error(e.message);process.exitCode=1});
 """
     result = subprocess.run(
-        [NODE, "-e", program, *files], check=True, timeout=60, capture_output=True
+        [NODE, "-e", program, *files], check=True, timeout=120, capture_output=True
     )
     audit = json.loads(result.stdout)
     print(audit)
@@ -895,3 +903,125 @@ def test_direct_redraw_of_old_v2_prices(payload, state):
     assert report.combinations[0].balance_fen is None
     if state == "unpriced":
         assert item["total_fen"] is None
+
+
+@pytest.mark.parametrize(
+    "tail,reason",
+    [
+        ("?shid=1234", "scope"),
+        ("?shid=1234&cityName=上海&checkInDate=2027-01-08&checkOutDate=2027-01-10", "scope"),
+        ("?shid=1234&cityName=成都&checkInDate=2027-01-07&checkOutDate=2027-01-10", "scope"),
+        ("?shid=1234&signature=PRIVATE", "signature"),
+        ("?shid=1234&redirect=https://evil.invalid/PRIVATE", "unsafe"),
+        ("?shid=5678&cityName=成都&checkInDate=2027-01-08&checkOutDate=2027-01-10", "identity"),
+    ],
+)
+def test_scoped_link_or_search(payload, tail, reason):
+    from trip_copilot.providers.fliggy import inspect_link
+
+    url = "https://hotel.fliggy.com/hotel_detail2.htm" + tail
+    link, audit = inspect_link(url, store=1234, query=payload.query)
+    assert link is None and audit.reason == reason
+    assert audit.tier == "channel_entry"
+    assert not any(
+        raw in audit.model_dump_json()
+        for raw in ("PRIVATE", "1234", "5678", "evil.invalid", "2027")
+    )
+    stay = flyai_stay(payload, {"shId": 1234}, url)
+    payload.stays.append(stay)
+    public = extract(render(payload))["stays"][-1]["quote"]
+    assert (
+        public["entry"]["tier"] == "channel_entry" and public["link"] == "https://www.fliggy.com/"
+    )
+
+
+def budget_page():
+    sample = read_snapshot(FIXTURE, {})
+    sample.query.bags_kg = [0, 0]
+    sample.query.budget_fen = 323400
+    sample.transfers.clear()
+    for product in [*sample.transports, *sample.stays]:
+        q = product.quote
+        q.source, q.basis, q.tax_included, q.available = "fliggy", "lead", None, None
+        q.amount_fen = 40000
+    room = sample.stays[0]
+    room.quote.unit, room.quote.amount_fen = "unknown", 29700
+    for i, price in enumerate((45000, 180000)):
+        other = room.model_copy(deep=True)
+        other.hotel = f"备选分店{i}"
+        other.quote.id, other.quote.amount_fen = f"s{i}", price
+        sample.stays.append(other)
+    return build_report(sample, datetime(2026, 12, 23, 10, tzinfo=CN))
+
+
+@pytest.mark.skipif(not NODE or not os.getenv("CHROME_PATH"), reason="Requires offline Edge")
+def test_budget_controls_clipboard_and_expiry(tmp_path):
+    report = budget_page()
+    for t in report.transports:
+        t.quote.expires_at = datetime(2099, 1, 8, tzinfo=CN)
+    page = tmp_path / "budget.html"
+    page.write_text(render(report), encoding="utf8")
+    program = r"""
+const assert=require("node:assert/strict");
+const {pathToFileURL}=require("node:url");
+const {chromium}=require("playwright-core");
+(async()=>{
+const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,
+  args:["--disable-background-networking","--disable-sync"]});
+try {
+for (const width of [1440,390]){
+ const page=await browser.newPage({offline:true,permissions:["clipboard-read","clipboard-write"],
+   viewport:{width,height:900},serviceWorkers:"block"});
+ const errors=[];
+ page.on("pageerror",e=>errors.push(e.message));
+ page.on("console",m=>{if(m.type()==="error")errors.push(m.text())});
+ page.on("request",r=>{if(!r.url().startsWith("file:"))errors.push("external")});
+ await page.route(/^https?:/,r=>r.abort());
+ await page.addInitScript(()=>{window.open=(...args)=>window.opened=args});
+ await page.goto(pathToFileURL(process.argv[1]).href);
+ const text=sel=>page.locator(sel).innerText(), attr=(sel,key)=>page.locator(sel).getAttribute("data-"+key);
+ assert.deepEqual(errors,[]);
+ assert.equal(await text("#total"),"¥3,234");
+ assert.match(await text("#balance"),/余 ¥0/);
+ assert.equal(await attr("#scatter","count"),"3");
+ assert.equal(await attr("#current","id"),await attr("#recommendations .candidate:first-child","id"));
+ for(const state of ["within","possible","over"])assert.equal(await text("[data-budget="+state+"] b"),"1");
+ await page.locator("#lock-out").click();
+ await page.selectOption("#stay","s0");
+ assert.equal(await attr("#current","id"),"out1|back1|s0|");
+ assert.equal(await text("#total"),"¥3,540");
+ await page.selectOption("#scenario","low");
+ assert.equal(await text("#total"),"¥2,290");
+ assert.equal(await text("#within b"),"2");
+ await page.click("#copy");
+ const read=()=>page.evaluate(()=>navigator.clipboard.readText());
+ assert.equal((await read()).replace(/\r\n/g,"\n"),await page.locator("#checklist").inputValue());
+ assert.match(await read(),/低口径预计 ¥2,290/);
+ await page.click("#links [data-search=out1]");
+ assert.match(await read(),/TC101.*上海.*成都.*2027-01-08.*2 位成人/);
+ assert.deepEqual(await page.evaluate(()=>window.opened),["https://www.fliggy.com/","_blank","noopener,noreferrer"]);
+ await page.click("#links [data-search=s0]");
+ assert.match(await read(),/备选分店0.*2027-01-08.*2027-01-10.*1 间/);
+ await page.selectOption("#time-basis","door");
+ assert.equal(await attr("#scatter","count"),"0");
+ assert.ok(await page.locator("#recommendations .candidate").count());
+ await page.check("#strict");
+ assert.equal(await page.locator("#recommendations .candidate").count(),0);
+ assert.equal(await page.isVisible("#total"),false);
+ await page.click("#reset");
+ assert.equal(await attr("#scatter","count"),"3");
+ assert.equal(await page.isDisabled("#out"),true);
+ assert.equal(await page.locator("#lock-out").getAttribute("aria-pressed"),"false");
+ assert.equal(await text("#total"),"¥3,234");
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await page.evaluate(()=>{Date.now=()=>Date.parse("2099-02-01");document.dispatchEvent(new Event("visibilitychange"))});
+ assert.equal(await attr("#scatter","count"),"0");
+ assert.match(await text("#fresh"),/过期/);
+ assert.equal(await page.locator("#recommendations .candidate").count(),0);
+ assert.deepEqual(errors,[]);
+ await page.close();
+}
+} finally {await browser.close()}
+})().catch(e=>{console.error(e.stack);process.exitCode=1});
+"""
+    subprocess.run([NODE, "-e", program, str(page)], check=True, timeout=120)

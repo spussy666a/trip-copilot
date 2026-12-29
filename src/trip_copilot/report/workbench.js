@@ -5,12 +5,17 @@
     for (const c of data.combinations) {
         c.charges = c.charge_ids.map(i => data.charge_catalog[i]);
         delete c.charge_ids;
+        if (c.budget) {
+            c.budget.lines = c.budget.line_ids.map(i => data.budget_catalog[i]);
+            delete c.budget.line_ids;
+        }
     }
     delete data.charge_catalog;
+    delete data.budget_catalog;
     const query = data.query;
     const {ids, meta, filter, groupOf} = comparisonIndex(data);
     const names = {out: "去程", back: "返程", stay: "住宿", bundle: "整组"};
-    const groups = {complete: "完整报价", estimated: "含估算", pending: "待核实",
+    const groups = {complete: "完整报价", estimated: "含估算", budget: "预计可比", pending: "待核实",
         excluded: "不可行", expired: "已过期"};
     const modes = {rail: "高铁", flight: "飞机"};
     const status = {ok: "正常", cached: "缓存", cache_miss: "离线未命中", disabled: "未配置或停用", timeout: "超时",
@@ -28,17 +33,34 @@
         return full ? local : local.slice(5, 16);
     }
     const journey = t => t && Math.round((Date.parse(t.arrive_at) - Date.parse(t.depart_at)) / 60000);
-    const estimate = c => c.price_display_state === "estimated";
-    const partial = c => data.legacy || c.total_fen == null || c.missing.length > 0 ||
-        ["reference_only", "unpriced"].includes(c.price_display_state);
-    function amount(c) {
-        if (data.legacy) return c.known_fen > 0 ? money(c.known_fen) : "价格待核实";
-        return partial(c) ? "价格待核实" : money(c.total_fen);
-    }
-    const priceLabel = c => data.legacy ? "旧版去程小计（含住宿）" : partial(c) ? "全团总价"
+    const price = c => meta.get(c).price === undefined ? c.total_fen : meta.get(c).price;
+    const reserve = c => meta.get(c).reserve;
+    const estimate = c => reserve(c) || c.price_display_state === "estimated";
+    const partial = c => data.legacy || price(c) == null;
+    const low = () => $("scenario").value === "low" && !$("strict").checked;
+    const door = () => $("time-basis").value === "door";
+    const timingLabel = () => door() ? "门到门" : "往返交通";
+    const amount = c => data.legacy && c.known_fen > 0 ? money(c.known_fen)
+        : partial(c) ? "价格待核实" : money(price(c));
+    const priceLabel = c => data.legacy ? "旧版去程小计（含住宿）"
+        : reserve(c) ? (low() ? "低口径预计" : "全团主预留")
         : estimate(c) ? "预计总额" : "全团总价";
-    const reference = c => c.price_display_state === "reference_only"
+    const reference = c => !reserve(c) && c.price_display_state === "reference_only"
         ? "票面参考小计 " + money(c.reference_subtotal_fen) : "";
+    const linesFor = c => reserve(c) ? c.budget.lines.map(row => ({
+        label: row.label, source: row.source, estimated: true,
+        amount_fen: low() ? row.low_fen : row.main_fen,
+        included: low() && row.low_fen === 0 && row.main_fen > 0,
+        detail: join([row.unit, row.formula, row.assumption,
+            row.main_fen !== row.low_fen && "主预留 " + money(row.main_fen) + "，低口径 " +
+                (row.low_fen === 0 ? "假设已含" : money(row.low_fen)) + "，相差 " + money(row.main_fen - row.low_fen)])
+    })) : c.charges;
+    function scenarios(c) {
+        if (!reserve(c)) return "";
+        const b = c.budget;
+        return "主预留 " + money(b.main_fen) + " · 低口径 " + money(b.low_fen) +
+            " · 相差 " + money(b.main_fen - b.low_fen);
+    }
     const travelRisks = c => [...c.excluded, ...c.warnings].filter(
         text => /最晚到店|最晚到家|留房|周一到家|凌晨到店|往返异|往返机场与车站/.test(text));
     const packageName = b => b.stay_id ? "往返住宿套餐" : "往返联票";
@@ -50,7 +72,7 @@
     const titleOf = c => {
         const {out,back,stay,bundle} = meta.get(c);
         return join([bundle && packageName(bundle), (out?.code || "缺去程") + " → " +
-            (back?.code || "缺返程"), stay?.room || stay?.hotel || "缺住宿", stay?.plan]);
+            (back?.code || "缺返程"), stay?.hotel || "缺住宿", stay?.room, stay?.plan]);
     };
     const publicReasons = c => c.reasons.filter(s => !["省钱","省时","综合推荐"].includes(s)
         && !s.startsWith("同组 "));
@@ -70,8 +92,8 @@
         if (!previous || c === previous) return "";
         if (differentTerms(c, previous)) return "权益或口径不同，暂不比较";
         const group = groupOf(c, now);
-        return (group === "complete" || group === "estimated") && group === groupOf(previous, now)
-            ? (group === "estimated" ? "预计" : "") + signed(c.total_fen - previous.total_fen)
+        return ["complete", "estimated", "budget"].includes(group) && group === groupOf(previous, now)
+            ? (estimate(c) ? "预计" : "") + signed(price(c) - price(previous))
             : "口径不同，暂不比较";
     }
     function budget(c) {
@@ -79,9 +101,8 @@
         if (data.legacy) return "缺返程，不计算结余";
         if (partial(c)) return c.known_fen > query.budget_fen
             ? "至少超 " + money(c.known_fen - query.budget_fen) : "费用待补齐";
-        if (c.balance_fen == null) return "预算待核实";
-        return (estimate(c) ? "预计" : "") + (c.balance_fen < 0 ? "超 " : "余 ")
-            + money(Math.abs(c.balance_fen));
+        const balance = query.budget_fen - price(c);
+        return (estimate(c) ? "预计" : "") + (balance < 0 ? "差 " : "余 ") + money(Math.abs(balance));
     }
 
     // Text and dynamic attributes are assigned through DOM APIs. No data becomes markup.
@@ -169,8 +190,45 @@
             "票面 " + minutes(journey(t)), "提前 " + query[t.mode + "_buffer_min"] + " 分",
             "出站 " + query[t.mode + "_exit_min"] + " 分"]);
     }
+    function searchButton(item) {
+        const t = item.direction;
+        const cities = t === "back" ? [query.destination, query.origin] : [query.origin, query.destination];
+        const text = join([t ? item.code : item.hotel, t ? cities.join(" → ") : query.destination,
+            t ? date(item.depart_at, true) : "入住 " + query.checkin + " 至离店 " + query.checkout,
+            t ? item.seat : query.rooms + " 间", query.adults + " 位成人"]);
+        const action = button("复制检索条件 + 打开飞猪", async () => {
+            try {
+                await navigator.clipboard.writeText(text);
+                window.open("https://www.fliggy.com/", "_blank", "noopener,noreferrer");
+                message("toast", "已复制 " + (item.code || item.hotel) + " 检索条件", "");
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(() => $("toast").hidden = true, 2500);
+            } catch {
+                const field = node("textarea");
+                field.readOnly = true;
+                field.value = text;
+                action.after(field);
+                field.select();
+                message("toast", "浏览器限制了复制，请手动复制检索条件。", "");
+            }
+        });
+        action.dataset.search = item.quote.id;
+        action.title = text;
+        return action;
+    }
+    function verification(item) {
+        const q = item.quote;
+        if (q.source === "fliggy" && q.entry.tier !== "verified_deep_link" && (item.direction || item.hotel))
+            return searchButton(item);
+        const link = node("a", q.source + (q.entry.tier === "verified_deep_link" ? " · 商品详情 ↗" : " · 渠道入口 ↗"));
+        link.href = q.link;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.dataset.tier = q.entry.tier;
+        return link;
+    }
     function setup() {
-        $("route").textContent = query.origin + (data.legacy ? " → " : " ⇄ ") + query.destination;
+        $("route").textContent = query.origin + (data.one_way || data.legacy ? " → " : " ⇄ ") + query.destination;
         document.title = $("route").textContent + " · Trip Copilot" + (data.demo ? " · 演示" : "");
         $("mode").textContent = "查询诊断";
         if (data.rerun_command) {
@@ -186,14 +244,14 @@
             $("rerun").querySelector("b").textContent = "本次没有可展示的行程";
         }
         const nights = (Date.parse(query.checkout) - Date.parse(query.checkin)) / 86400000;
-        $("trip").textContent = join([query.depart + " — " + query.return_date, query.adults + " 位成人",
+        $("trip").textContent = join([data.one_way ? query.depart + " 单向" : query.depart + " 至 " + query.return_date, query.adults + " 位成人",
             query.rooms + " 间 " + nights + " 晚", query.hotel_area]);
         $("generated").textContent = "生成于 " + date(data.generated_at, true);
         $("query-summary").textContent = join(["去程出发 " + query.out_window,
             data.legacy ? "缺返程" : "返程出发 " + query.back_window, "查看全部条件"]);
         $("query").append(...[
             "去程出发 " + query.depart + " " + query.out_window,
-            data.legacy ? "返程未导入" : "返程出发 " + query.return_date + " " + query.back_window,
+            data.legacy || data.one_way ? "返程未导入" : "返程出发 " + query.return_date + " " + query.back_window,
             "最迟到店 " + (query.hotel_by ? date(query.hotel_by) : "不限"),
             "最迟到家 " + (query.arrive_by ? date(query.arrive_by) : "不限，可次日到"),
             "入住 " + query.checkin + " 至 " + query.checkout,
@@ -204,6 +262,11 @@
             query.refundable_only ? "仅限可取消" : "退改不限",
             query.budget_fen == null ? "无预算限制" : (query.hard_budget ? "预算上限 " : "预算偏好 ") + money(query.budget_fen)
         ].map(t => div(t)));
+        if (data.one_way) {
+            message("diagnosis", "缺返程，请运行 plan 往返查询。当前仅展示单向候选与小计。");
+            $("raw-options").open = true;
+            $("query-summary").textContent = "仅查去程 · 查看全部条件";
+        }
         if (data.legacy) message("diagnosis", "旧版演示仅含去程与住宿，缺返程。去程小计不参与往返排名。");
         if (!current) {
             message("diagnosis", "本次没有可展示的组合。请查看来源状态和单项候选，补齐缺失条件后重新生成报告。");
@@ -213,7 +276,7 @@
             const details = node("details");
             details.append(node("summary", "查询说明 · " + data.issues.length + " 项"));
             for (const issue of data.issues) note(details, issue);
-            details.open = !current;
+            details.open = !current || data.one_way;
             $("issues").append(details);
         }
         const providers = Object.entries(data.provider_status);
@@ -265,6 +328,7 @@
             if (item.hotel) note(box, roomInfo(item).join(" · "));
             note(box, quoteInfo(item.quote));
             note(box, item.quote.terms);
+            if (item.quote.source === "fliggy" && item.quote.link) box.append(verification(item));
             $("offers").append(box);
         }
         $("raw-options").hidden = !$("offers").childElementCount;
@@ -302,10 +366,10 @@
         return b;
     }
     function productCharges(box, label) {
-        for (const ch of current.charges) {
+        for (const ch of linesFor(current)) {
             if (!ch.label.startsWith(label)) continue;
             const row = div(null, "line-price");
-            row.append(node("b", join([ch.label, ch.estimated && "估算", money(ch.amount_fen)])));
+            row.append(node("b", join([ch.label, ch.estimated && "估算", ch.included ? "假设已含" : money(ch.amount_fen)])));
             row.append(node("span", ch.detail.split(" · ")[0]));
             box.append(row);
         }
@@ -416,7 +480,8 @@
     }
     function riskNotes(c) {
         const m = meta.get(c);
-        const warnings = [...c.excluded, ...c.missing, ...c.warnings, ...publicReasons(c)];
+        const warnings = [...new Set([...c.excluded, ...c.budget?.blocked || [], ...c.budget?.missing || [],
+            ...c.missing, ...c.warnings, ...publicReasons(c)])];
         if (m.bundle?.differences.length && !warnings.some(t => t.includes("条件不同"))) {
             warnings.push("套餐差异 · " + m.bundle.differences.join("、"));
         }
@@ -475,22 +540,27 @@
         $("rerun").hidden = group !== "expired" || data.demo;
         $("evidence").textContent = groups[group] + " · " + priceLabel(c);
         $("total").textContent = amount(c);
-        const subtotals = join([reference(c), c.known_fen > 0 && "已知小计 " + money(c.known_fen),
+        const subtotals = reserve(c) ? scenarios(c) : join([
+            partial(c) && c.budget?.subtotal_fen && "参考小计 " + money(c.budget.subtotal_fen),
+            reference(c), c.known_fen > 0 && "已知小计 " + money(c.known_fen),
             c.estimated_fen > 0 && "估算 " + money(c.estimated_fen)]);
         $("subtotal").textContent = subtotals;
         $("budget-label").textContent = data.legacy ? "单程与住宿" :
             query.budget_fen == null ? "预算" : "预算 " + money(query.budget_fen);
         $("balance").textContent = budget(c);
-        $("balance").className = c.balance_fen < 0 ? "over" : "";
+        $("balance").className = query.budget_fen != null && price(c) > query.budget_fen ? "over" : "";
         $("delta").textContent = previous ? "较上次选择 " + difference(c, previous)
             : partial(c) ? "待核实费用见账单" : "含交通、住宿及接驳";
-        $("duration-label").textContent = data.legacy ? "去程" : "往返";
+        $("duration-label").textContent = data.legacy ? "去程" : timingLabel();
+        message("assumptions", reserve(c) ? c.budget.assumptions.join("。") : "", "notice");
         $("duration").textContent = minutes(data.legacy ? c.out_minutes : m.time);
-        $("ticket-time").textContent = "票面在途 " + minutes(m.out && m.back
-            ? journey(m.out) + journey(m.back) : data.legacy ? journey(m.out) : null);
+        $("ticket-time").textContent = door() ? "含接驳及进出站" : "不含市内接驳及进出站";
+        if (!data.legacy && m.out && m.back && !c.hotel_at && !c.home_at) {
+            $("arrival").replaceChildren(div("去程到站 " + date(m.out.arrive_at)), div("返程到站 " + date(m.back.arrive_at)));
+        } else
         $("arrival").replaceChildren(div("到店  " + date(c.hotel_at)), div("到家  " + date(c.home_at)));
         $("fresh").textContent = join([titleOf(c), group === "expired" && "已过期，仅供复盘",
-            c.excluded[0] || c.missing[0] || c.warnings[0],
+            c.excluded[0] || (reserve(c) ? "参考价，非实收" : c.missing[0] || c.warnings[0]),
             isFinite(m.expiry) ? "有效至 " + date(m.expiry, true) : "未提供有效期"]);
         const risk = $("risk");
         risk.replaceChildren();
@@ -507,15 +577,16 @@
             for (const line of [...c.reference_covered_items, ...c.reference_assumptions]) note(fares, line);
             bill.append(fares);
         }
-        for (const charge of c.charges) {
+        const lines = linesFor(c);
+        for (const charge of lines) {
             const row = div(null, "charge");
             const label = div(charge.label);
             if (charge.estimated) label.append(tag("估算","warn"));
-            row.append(label, node("b", money(charge.amount_fen)));
+            row.append(label, node("b", charge.included ? "假设已含" : money(charge.amount_fen)));
             note(row, join([charge.source, charge.detail]));
             bill.append(row);
         }
-        if (!c.charges.length) note(bill, "暂无已核实费用。");
+        if (!lines.length) note(bill, "暂无已核实费用。");
         for (const missing of c.missing) note(bill, "待核实 · " + missing, "caution");
         for (const risk of travelRisks(c)) note(bill, risk, "caution");
         $("bill-sum").replaceChildren(div(subtotals, "hint"), node("b", priceLabel(c) + " " + amount(c)));
@@ -524,7 +595,8 @@
     }
     function checklist(reasons) {
         const c = current, m = meta.get(c);
-        const lines = [join([$("route").textContent, data.demo && "演示数据", $("trip").textContent]),
+        const lines = [data.one_way ? $("route").textContent + "\n" + $("trip").textContent
+            : join([$("route").textContent, data.demo && "演示数据", $("trip").textContent]),
             "北京时间 UTC+8 · " + $("generated").textContent, groups[groupOf(c,now)] + " · " + titleOf(c),
             "逐人托运需求 " + query.bags_kg.join(" / ") + " kg",
             ...["out", "back"].map(key => {
@@ -538,7 +610,9 @@
             "预计到店 " + date(c.hotel_at) + " · 预计到家 " + date(c.home_at),
             "门到门 · 去程 " + minutes(c.out_minutes) + " · 返程 " + minutes(c.back_minutes),
             priceLabel(c) + " " + amount(c) + " · " + budget(c), $("subtotal").textContent,
-            ...c.charges.map(ch => join([ch.label, ch.estimated && "估算", money(ch.amount_fen), ch.detail, ch.source])),
+            "组合 " + c.id, timingLabel() + " " + minutes(m.time),
+            reserve(c) ? c.budget.assumptions.join("。") : "",
+            ...linesFor(c).map(ch => join([ch.label, ch.estimated && "估算", ch.included ? "假设已含" : money(ch.amount_fen), ch.detail, ch.source])),
             ...reasons, "请按以下条件重新核对税费、行李、余量、留房和退改条款。"];
         $("links").replaceChildren();
         for (const q of m.sales) {
@@ -549,11 +623,8 @@
             entry.dataset.tier = q.entry.tier;
             const label = q.source + " · " + level;
             if (q.link) {
-                const link = node("a", label + " ↗");
-                link.href = q.link;
-                link.target = "_blank";
-                link.rel = "noopener noreferrer";
-                entry.append(link);
+                const item = [m.out, m.back, m.stay, m.bundle].find(x => x?.quote === q);
+                entry.append(node("b", item.code || item.hotel || label), verification(item));
             } else entry.append(node("b", label));
             if (q.entry.login) entry.append(tag(q.entry.login, "warn"));
             $("links").append(entry);
@@ -595,14 +666,15 @@
         head.append(tags, node("b", join([priceLabel(c), amount(c)]), "price"));
         box.append(head, node("b", join([m.out && route(m.out), m.back && route(m.back)]) || "缺交通"));
         if (reference(c)) note(box, reference(c), "reference");
-        if (c.reference_missing_items.length)
+        if (!reserve(c) && c.reference_missing_items.length)
             note(box, "待核实 · " + c.reference_missing_items.join("、"), "caution");
         note(box, room(m.stay));
         note(box, m.sales.map(q => q.source + " / " + q.id).join(" · "));
         const timing = join([m.out && "去 " + date(m.out.depart_at), m.back && "返 " + date(m.back.depart_at)]);
-        note(box, join([timing, "门到门 " + minutes(m.time)]));
+        note(box, join([timing, timingLabel() + " " + minutes(m.time)]));
+        if (reserve(c)) note(box, scenarios(c));
         const better = result.ranks[state]?.dominated.get(c);
-        if (better && !differentTerms(c, better)) note(box, "同组可少花 " + money(c.total_fen - better.total_fen)
+        if (better && !differentTerms(c, better)) note(box, "同组可少花 " + money(price(c) - price(better))
             + "、少用 " + minutes(m.time - meta.get(better).time) + " · " + titleOf(better));
         const reasons = riskNotes(c).filter(r => !c.reference_missing_items.includes(r));
         const travel = travelRisks(c);
@@ -616,6 +688,10 @@
             (state === "complete" || state === "estimated" ? "选用方案" : "查看详情"), () => choose(c));
         action.dataset.select = c.id;
         action.disabled = c === current;
+        if (!result.visible.has(c) && result.nearest === c) {
+            action.textContent = c === current ? "已选择" : "取消预算筛选并选用";
+            action.onclick = () => { budgetMode = ""; update(true); choose(c); };
+        }
         foot.append(action);
         box.append(foot);
         return box;
@@ -626,6 +702,7 @@
         const best = result.best;
         $("recommend-label").textContent = best ? groups[groupOf(best.items[0],now)] + " · 同组比较" : "暂无可比方案";
         if (best) {
+            if (result.nearest) note(panel, "当前口径没有预算内方案。以下为最接近的一组，" + budget(result.nearest), "caution");
             for (const [c, labels] of best.picks) panel.append(card(c, labels));
         } else {
             const reason = result.groups.excluded[0]?.excluded[0] || result.groups.pending[0]?.missing[0];
@@ -661,13 +738,13 @@
     const canvas = $("scatter");
     let points = [];
     function plot() {
-        const ranked = result.ranks[active] || result.best;
-        const items = ranked?.items || [];
+        const ranked = result.ranks[active] || (result.visible.size ? result.best : null);
+        const items = ranked?.items.filter(c => meta.get(c).time > 0) || [];
         points = [];
         canvas.hidden = $("legend").hidden = !items.length;
-        $("plot-label").textContent = ranked ? join([groups[groupOf(items[0], now)], items.length + " 组",
+        $("plot-label").textContent = items.length ? join([timingLabel(), groups[groupOf(items[0], now)], items.length + " 组",
             !items.includes(current) && "当前选择不在本组"]) : "";
-        $("frontier").textContent = ranked ? "绿线为当前筛选下的前沿，共 " + ranked.frontier.length +
+        $("frontier").textContent = items.length ? "绿线为当前筛选下的前沿，共 " + ranked.frontier.length +
             " 组。没有其他方案在费用与时间上都不差且至少一项更优。点击散点可选择整组方案。"
             : "缺少可比总额或双向耗时，暂不绘制散点。";
         canvas.dataset.frontier = ranked?.frontier.length || 0;
@@ -684,7 +761,7 @@
         const {low, high, fast, slow} = ranked;
         function pos(c) {
             const x = fast === slow ? .5 : (meta.get(c).time - fast) / (slow - fast);
-            const y = low === high ? .5 : (c.total_fen - low) / (high - low);
+            const y = low === high ? .5 : (price(c) - low) / (high - low);
             return {x: left + x * (right - left), y: bottom - y * (bottom - top), c};
         }
         ctx.font = "11px system-ui";
@@ -698,7 +775,7 @@
             ctx.textAlign = "center";
             if (fast !== slow || i === 2) ctx.fillText(Math.round(fast + i * (slow-fast) / 4), x, bottom + 15);
         }
-        ctx.fillText("往返门到门 / 分钟", (left + right) / 2, height - 4);
+        ctx.fillText((door() ? "门到门" : "往返交通（不含市内接驳）") + " / 分钟", (left + right) / 2, height - 4);
         ctx.beginPath();
         for (const c of ranked.frontier) {
             const {x,y} = pos(c);
@@ -721,7 +798,9 @@
             ctx.beginPath(); ctx.arc(x,y,8,0,2*Math.PI);
             ctx.strokeStyle = "#184cba"; ctx.lineWidth = 3; ctx.stroke();
         }
-        const {x,y} = points[0];
+        const featured = points.find(p => p.c === result.best?.items[0]);
+        if (!featured) return;
+        const {x,y} = featured;
         ctx.font = "bold 14px system-ui";
         ctx.fillStyle = "#006858"; ctx.fillText("★", x, y-11);
     }
@@ -747,17 +826,38 @@
         $("weight-value").textContent = "省时权重 " + Math.round(weight * 100) + "%";
         result = filter({out: $("filter-out").value, back: $("filter-back").value,
             daytime: $("daytime").checked, budget: budgetMode,
+            scenario: $("scenario").value, strict: $("strict").checked, door: door(),
             refundable: $("refundable").checked}, locks, weight, now);
         for (const button of $("budgets").querySelectorAll("button")) {
             const key = button.dataset.budget;
             button.setAttribute("aria-pressed", key === budgetMode);
             if (!key) continue;
             button.querySelector("b").textContent = result.counts[key];
-            button.hidden = ["estimated", "referenceHigh"].includes(key) && !result.counts[key] && key !== budgetMode;
+            button.hidden = key === "possible" && (low() || $("strict").checked);
         }
-        $("budget-note").textContent = result.counts.within
-            ? "参考小计不含待核费用。过期方案不计入预算分类。"
-            : "暂无已核实的预算内方案。缺价或含估算不代表超预算，过期方案不计入分类。";
+        const strict = $("strict").checked;
+        $("scenario").disabled = strict;
+        $("within-label").textContent = strict ? "已核实预算内" : low() ? "低口径预算内" : "按预留在预算内";
+        $("budget-note").textContent = result.nearest ? "当前口径没有预算内方案，最接近的方案" + budget(result.nearest)
+            : "总额等于预算也计入预算内。过期与不可行方案不参与预算比较。";
+        const best = result.best?.items[0];
+        $("coverage-count").textContent = "预计可比 " + result.comparable + " 组 · 已核实 " + result.verified + " 组";
+        $("headline").textContent = best ? (result.nearest ? "最接近预算 · " : "本次推荐 · ") +
+            titleOf(best) + " · " + amount(best) : strict ? "暂无已核实方案" : "暂无可比方案";
+        const empty = strict && !result.visible.size;
+        for (const id of ["itinerary", "bill", "share", "copy"]) $(id).hidden = empty;
+        $("current").querySelector(".hero").hidden = $("fresh").parentElement.hidden = empty;
+        if (empty) {
+            $("mode").textContent = "仅看已核实";
+            $("cross").hidden = true;
+            $("checklist").value = "";
+            $("rerun").hidden = true;
+            $("assumptions").hidden = true;
+        }
+        if (best && !result.visible.has(current) && (resetPage || groupOf(current, now) === "expired" || strict)) {
+            current = best;
+            previous = null;
+        }
         if (resetPage || !result.groups[active]?.length) {
             active = Object.keys(groups).find(key => result.groups[key].length);
             page = 0;
@@ -765,7 +865,8 @@
         if (!weightOnly) {
             const labels = Object.keys(locks).map(key => names[key] + " " + locks[key]);
             let conflict = "";
-            if (!result.visible.size) conflict = labels.length
+            if (empty) conflict = "当前条件下没有已核实组合。取消「仅看已核实」可查看预计预算。";
+            else if (!result.visible.size) conflict = labels.length
                 ? "锁定冲突 · " + labels.join("、") + " 与当前筛选无匹配。已保留原选择。"
                 : "当前筛选无匹配，已保留原选择。";
             else if (!result.visible.has(current)) conflict = "当前选择不符合筛选，已保留原方案。可主动选用其他匹配方案。";
@@ -779,8 +880,10 @@
                 $("conflict").append(button("清除筛选", reset));
             }
             try { localStorage.setItem(storageKey, JSON.stringify({id: current.id, locks})); } catch {}
-            summary();
-            itinerary();
+            if (!empty) {
+                summary();
+                itinerary();
+            }
         }
         recommendations();
         list();
@@ -789,7 +892,13 @@
     function reset() {
         $("filter-out").value = $("filter-back").value = "";
         budgetMode = "";
-        for (const id of ["refundable","daytime"]) $(id).checked = false;
+        locks = {};
+        previous = null;
+        $("scenario").value = "main";
+        $("time-basis").value = "transport";
+        $("weight").value = query.time_weight;
+        current = ids.get(data.selected_id) || data.combinations[0];
+        for (const id of ["strict","refundable","daytime"]) $(id).checked = false;
         update(true);
     }
     let timer;
@@ -810,6 +919,12 @@
     $("copy").onclick = $("copy-again").onclick = () => copy();
     for (const button of $("budgets").querySelectorAll("button")) {
         button.onclick = () => { budgetMode = button.dataset.budget; update(true); };
+    }
+    for (const id of ["strict", "scenario", "time-basis"]) {
+        $(id).onchange = () => {
+            budgetMode = "";
+            update(true);
+        };
     }
     $("prev").onclick = () => { page--; list(); };
     $("next").onclick = () => { page++; list(); };
