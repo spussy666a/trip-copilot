@@ -220,12 +220,13 @@ _CHANNELS = {
 }
 
 
-def _verification(quote, hotel):
+def _verification(product, hotel):
+    quote = product.quote
     source = quote.source.lower()
     if source == "fliggy":
-        from ..providers.fliggy import safe_link
+        from ..providers.fliggy import hotel_link, safe_link
 
-        link = safe_link(quote.link, hotel=hotel)
+        link = hotel_link(product) if hotel else safe_link(quote.link)
         return VerificationEntry(
             tier="verified_deep_link" if link and urlsplit(link).path != "/" else "channel_entry",
             url=link or _CHANNELS[source],
@@ -327,6 +328,13 @@ def _rerun(data: dict, original: TripQuery) -> str | None:
 
 def _public_data(payload: TripReportPayload) -> dict:
     data = payload.model_dump(mode="json", include=_PUBLIC)
+    outbound = payload.provider_status.get("fliggy.flight.out")
+    data["one_way"] = bool(
+        outbound
+        and "未查返程" in outbound.reason
+        and "fliggy.flight.back" not in payload.provider_status
+        and not any(t.direction == "back" for t in payload.transports)
+    )
     private = {payload.query.start_location, payload.query.end_location}
     private.update(s.location for s in payload.stays)
     for items in (payload.transports, payload.stays, payload.bundles):
@@ -433,7 +441,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                 elif re.fullmatch(r"[¥￥]?[0-9]{1,5}[xX]{1,3}", quote.raw_price or ""):
                     entry["quote"]["raw_price"] = quote.raw_price
                 entry["quote"].pop("link", None)
-                verification = _verification(quote, key == "stays")
+                verification = _verification(product, key == "stays")
                 entry.update(scrub(entry, key))
                 entry["quote"]["entry"] = verification.model_dump(exclude={"url"})
                 if verification.url:
@@ -542,7 +550,17 @@ def _template() -> tuple[str, str]:
     def read(name: str) -> str:
         return files(__package__).joinpath(name).read_text(encoding="utf-8")
 
-    script = read("ranking.js") + "\n" + read("workbench.js")
+    # Apply the title at setup, before the first checklist and subsequent refreshes.
+    workbench = read("workbench.js")
+    arrow = 'data.legacy ? " → " : " ⇄ "'
+    heading = 'join([$("route").textContent, data.demo && "演示数据", $("trip").textContent])'
+    if workbench.count(arrow) != 1 or workbench.count(heading) != 1:
+        raise ValueError("工作台标题模板不匹配")
+    workbench = workbench.replace(arrow, "data.one_way || " + arrow).replace(
+        heading,
+        r'data.one_way ? $("route").textContent + "\n" + $("trip").textContent : ' + heading,
+    )
+    script = read("ranking.js") + "\n" + workbench
     # The combination checklist is hidden for a one-way probe. Its public
     # verification entries are also useful next to the individual offers.
     script += """
@@ -560,14 +578,10 @@ def _template() -> tuple[str, str]:
             ? "飞猪 · 商品详情 ↗" : "飞猪 · 渠道入口，需重新检索 ↗";
         offers[i].append(a);
     });
-    if (data.provider_status["fliggy.flight.out"]?.reason.includes("未查返程")
-            && !data.provider_status["fliggy.flight.back"]) {
+    if (data.one_way) {
         document.getElementById("raw-options").open = true;
         const issues = document.querySelector("#issues details");
         if (issues) issues.open = true;
-        const route = data.query.origin + " → " + data.query.destination;
-        document.getElementById("route").textContent = route;
-        document.title = route + " · Trip Copilot";
         document.getElementById("query-summary").textContent = "仅查去程 · 查看全部条件";
     }
 })();

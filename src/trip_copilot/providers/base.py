@@ -87,6 +87,10 @@ def refundable(policy: str | None):
     return None
 
 
+def quote_id(provider, identity):
+    return provider + "-" + digest(identity)[:24]
+
+
 class Page(Record):
     observed_at: AwareDatetime
     expires_at: AwareDatetime
@@ -104,7 +108,7 @@ class Page(Record):
         if currency != "CNY":
             kwargs.update(basis="lead", tax_fen=None)
         return Quote(
-            id=provider + "-" + digest(identity)[:24],
+            id=quote_id(provider, identity),
             source=provider,
             observed_at=self.observed_at,
             expires_at=self.expires_at,

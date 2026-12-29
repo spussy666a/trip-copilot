@@ -95,7 +95,7 @@ async def generate(
     timeout: float = 14.0,
 ) -> TripReportPayload:
     from .engine.combine import build_report
-    from .providers import collect
+    from .providers import collect, flyai_access
     from .providers.amap import collect_routes
 
     if snapshot.demo and enabled:
@@ -111,6 +111,8 @@ async def generate(
     if not snapshot.demo:
         sources = enabled - {"amap"}
         if sources:
+            # Validate this run before starting any tasks. A replay's old status is only data.
+            access = flyai_access() if "fliggy" in selected else None
 
             async def pull():
                 return await collect(
@@ -118,6 +120,7 @@ async def generate(
                     enabled=sources,
                     offline=offline,
                     cache_dir=cache_dir,
+                    flyai=access,
                 )
 
             async def drive():

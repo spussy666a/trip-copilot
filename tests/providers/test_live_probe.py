@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 from trip_copilot import cli, config, pipeline
 from trip_copilot.cache import Cache, digest
 from trip_copilot.cli import app
+from trip_copilot.models import ProviderStatus, Snapshot
 from trip_copilot.providers import fliggy, mcp
 from trip_copilot.report import render
 
@@ -204,6 +205,7 @@ def fly_reply(tool):
     if tool == "search-hotel":
         item = {
             "name": "样例酒店",
+            "shId": 1234,
             "price": "¥297",
             "detailUrl": "https://hotel.fliggy.com/hotel_detail2.htm?shid=1234",
         }
@@ -343,6 +345,131 @@ async def test_flyai_exception_reason_is_not_exported(monkeypatch):
     assert "诊断已隐去" in report.provider_status["fliggy.flight.out"].reason
     for value in (KEY, "%66ixture%252Dkey-only"):
         assert value not in report.model_dump_json() + render(report)
+
+
+@pytest.mark.parametrize("at", [0, 1])
+@pytest.mark.parametrize(
+    "fields,message,expected",
+    [
+        ({"errorCode": 503}, "", "error"),
+        ({"errorCode": "503"}, "HTTP 429", "error"),
+        ({"errorCode": 401}, "HTTP 429", "unauthorized"),
+        ({"error": {"statusCode": 403}}, "HTTP 429", "unauthorized"),
+        ({"httpStatusCode": 429}, "HTTP 401", "limited"),
+        ({"success": False}, "", "error"),
+        ({}, "HTTP 429请求过于频繁", "limited"),
+        ({}, "HTTP 401未授权", "unauthorized"),
+        ({}, "HTTP 403禁止访问", "unauthorized"),
+        ({}, "上游HTTP status 429请稍候", "limited"),
+    ],
+    ids=[
+        "503",
+        "503-first",
+        "401-first",
+        "403-nested",
+        "429-first",
+        "false",
+        "http429",
+        "http401",
+        "http403",
+        "http-status",
+    ],
+)
+def test_flyai_h1_stop_on_failure(monkeypatch, at, fields, message, expected):
+    order = ["search-flight", "search-train", "search-hotel"]
+
+    def reply(tool):
+        data = fly_reply(tool)
+        if tool == order[at]:
+            data["message"] = message
+            data["data"].update(fields)
+        return data
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    assert [tool for tool, _ in calls] == order[: at + 1]
+    assert result.exit_code == 1 and f" · {expected} · 调用 1" in result.output
+    assert "fliggy.hotel" not in result.output
+    assert ("ticketPrice 400.00" in result.output) == bool(at)
+
+
+@pytest.mark.parametrize(
+    "message", ["429.00 CNY", "¥429", "price 429", "429 条", "HTTP 429.00", "HTTP 4290"]
+)
+def test_flyai_h1_prices_are_not_denials(monkeypatch, message):
+    def reply(tool):
+        data = fly_reply(tool)
+        data["message"] = message
+        data["data"].update(count=429, price=403, requestId=401)
+        return data
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    assert [tool for tool, _ in calls] == ["search-flight", "search-train", "search-hotel"]
+    assert result.exit_code == 0 and result.output.count(" · ok · ") == 3
+
+
+def test_flyai_h1_failed_empty_page_is_not_success(monkeypatch):
+    calls = []
+
+    async def reply(tool, args):
+        calls.append(tool)
+        if tool == "search-train":
+            return {"status": 0, "data": {"errorCode": 503, "itemList": []}}
+        return fly_reply(tool)
+
+    monkeypatch.setenv(FLY, KEY)
+    monkeypatch.setattr(fliggy, "installed", lambda **_: reply)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    assert calls == ["search-flight", "search-train"]
+    assert result.exit_code == 1 and "fliggy.rail.out · error" in result.output
+
+
+@pytest.mark.parametrize("case", ["historical", "cached", "invalid"])
+def test_flyai_m2_plan_uses_only_current_credential_failure(monkeypatch, isolated, case):
+    sample = Path(__file__).parents[1] / "fixtures/sha-ctu-weekend.json"
+    snapshot = Snapshot.model_validate_json(sample.read_bytes())
+    snapshot.demo = False
+    snapshot.provider_status["fliggy"] = ProviderStatus(
+        status="unauthorized", reason="historic-diagnostic"
+    )
+    Path("old.json").write_text(snapshot.model_dump_json(), encoding="utf8")
+    opened = []
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(fliggy, "check_node_runtime", isolated)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", isolated)
+    args = ["plan", "--input", "old.json", "--output", "plan.html", "--open"]
+    if case != "historical":
+        args.extend(["--provider", "fliggy.hotel"])
+    if case == "cached":
+
+        async def hotel(tool, args):
+            assert tool == "search-hotel"
+            return fly_reply(tool)
+
+        monkeypatch.setenv(FLY, KEY)
+        monkeypatch.setattr(fliggy, "installed", lambda **_: hotel)
+        asyncio.run(
+            pipeline.generate(
+                snapshot, enabled={"fliggy.hotel"}, offline=False, cache_dir=config.DEFAULT_CACHE
+            )
+        )
+        monkeypatch.setattr(fliggy, "installed", isolated)
+    if case == "invalid":
+        monkeypatch.setenv(FLY, " invalid-value")
+    else:
+        args.append("--offline")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == (1 if case == "invalid" else 0)
+    assert "historic-diagnostic" not in result.output and "invalid-value" not in result.output
+    if case == "invalid":
+        assert not opened and result.stderr.strip() == "FLYAI_API_KEY 格式无效，调用 0 次"
+    else:
+        assert opened == [Path("plan.html").resolve().as_uri()]
+        html = Path("plan.html").read_text(encoding="utf8")
+        assert "historic-diagnostic" in html
+        if case == "cached":
+            assert '"fliggy.hotel":{"status":"cached"' in html
 
 
 @pytest.mark.parametrize(

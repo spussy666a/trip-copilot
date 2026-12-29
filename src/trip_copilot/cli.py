@@ -280,13 +280,13 @@ def plan(
     except FileExistsError:
         typer.echo("output 已存在，换一个文件名以保留旧报告", err=True)
         raise typer.Exit(1)
+    except InvalidFlyAIKey as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
     except (OSError, ValueError, RuntimeError):
         typer.echo("报告生成失败，请检查输入与输出目录", err=True)
         raise typer.Exit(1)
     typer.echo(f"{len(payload.combinations)} 组 · {target}")
-    if (status := payload.provider_status.get("fliggy")) and status.status == "unauthorized":
-        typer.echo(status.reason, err=True)
-        raise typer.Exit(1)
     if open_report:
         webbrowser.open(target.resolve().as_uri())
     if not (payload.transports or payload.stays or payload.bundles):

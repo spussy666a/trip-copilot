@@ -268,14 +268,124 @@ def test_flyai_unsafe_links_fall_back_to_channel(payload, link):
     assert exported["entry"]["tier"] == "channel_entry"
 
 
+def flyai_stay(payload, ids, link):
+    from trip_copilot.providers import fliggy
+    from trip_copilot.providers.base import Page
+
+    page = Page(observed_at=payload.generated_at, expires_at=payload.generated_at)
+    item = {"name": "样例旅店", "price": "¥297", "detailUrl": link, **ids}
+    fliggy.parse_hotels(page, {"data": {"itemList": [item]}}, payload.query)
+    (stay,) = page.offers
+    return stay
+
+
 def test_flyai_official_link_scope_and_tiers(payload):
     link = "https://hotel.alitrip.com/hotel_detail2.htm?shid=123"
-    for offer in (payload.transports[0], payload.stays[0]):
-        offer.quote.source, offer.quote.link = "fliggy", link
+    payload.transports[0].quote.source, payload.transports[0].quote.link = "fliggy", link
+    payload.stays.append(flyai_stay(payload, {"shId": 123}, link))
     data = extract(render(payload))
     assert data["transports"][0]["quote"]["entry"]["tier"] == "channel_entry"
-    hotel = data["stays"][0]["quote"]
+    hotel = data["stays"][-1]["quote"]
     assert hotel["link"] == link and hotel["entry"]["tier"] == "verified_deep_link"
+
+
+@pytest.mark.parametrize(
+    "ids,params,valid",
+    [
+        ({"shId": 5678}, "shid=1234", False),
+        ({"shid": "5678"}, "hotelId=1234", False),
+        ({"shId": 1234, "SHID": 5678}, "shId=1234", False),
+        ({"shId": 1234, "hotelId": 5678}, "shId=1234", False),
+        ({"shId": 1234}, "shId=1234&shid=1234", False),
+        ({"shId": 1234}, "shid=1234&hotelId=5678", False),
+        ({}, "shid=1234", False),
+        ({"shId": None}, "shid=1234", False),
+        ({"shId": "1234"}, "shId=1234", True),
+        ({"SHID": 1234}, "SHID=1234", True),
+        ({"shid": 1234}, "hotelId=1234", True),
+    ],
+)
+def test_flyai_m1_hotel_identity(payload, ids, params, valid):
+    link = "https://hotel.fliggy.com/hotel_detail.htm?" + params
+    stay = flyai_stay(payload, ids, link)
+    assert stay.quote.link == (link if valid else None)
+    assert stay.property_key is None and stay.quote.amount_fen == 29700
+    payload.stays.append(stay)
+    q = extract(render(payload))["stays"][-1]["quote"]
+    assert q["link"] == (link if valid else "https://www.fliggy.com/")
+    assert q["entry"]["tier"] == ("verified_deep_link" if valid else "channel_entry")
+
+
+@pytest.mark.parametrize("stored_id", [5678, "5678", None])
+def test_flyai_m1_export_rechecks_old_or_replaced_link(payload, stored_id):
+    link = "https://hotel.fliggy.com/hotel_detail2.htm?shid=1234"
+    stay = flyai_stay(payload, {"shId": stored_id}, None)
+    stay.quote.link = link
+    payload.stays.append(stay)
+    q = extract(render(payload))["stays"][-1]["quote"]
+    assert q["link"] == "https://www.fliggy.com/"
+    assert q["entry"]["tier"] == "channel_entry"
+
+
+@pytest.mark.skipif(not NODE or not os.getenv("CHROME_PATH"), reason="Requires offline Chrome")
+def test_flyai_l1_first_and_later_copies(tmp_path, payload):
+    outbound = Snapshot(
+        query=payload.query,
+        transports=[t for t in payload.transports if t.direction == "out"],
+        stays=payload.stays,
+        provider_status={
+            "fliggy.flight.out": ProviderStatus(status="ok", reason="仅查去程，未查返程")
+        },
+    )
+    files = []
+    for label, data in (("one", build_report(outbound, payload.generated_at)), ("round", payload)):
+        file = tmp_path / f"{label}.html"
+        file.write_text(render(data), encoding="utf8")
+        files.append(str(file))
+    program = r"""
+const {pathToFileURL} = require("node:url");
+const {chromium} = require("playwright-core");
+(async () => {
+    const browser = await chromium.launch({executablePath:process.env.CHROME_PATH,
+        args:["--disable-background-networking","--disable-sync"]});
+    try {
+        const page = await browser.newPage({offline:true, serviceWorkers:"block"});
+        let errors = 0, external = 0;
+        page.on("pageerror", () => errors++);
+        page.on("console", m => { if (m.type() === "error") errors++; });
+        page.on("request", r => { if (!r.url().startsWith("file:")) external++; });
+        await page.route(/^https?:/, route => route.abort());
+        await page.addInitScript(() => Object.defineProperty(navigator, "clipboard",
+            {value:{writeText: async value => { window.copied = value; }}}));
+        const samples = [];
+        for (const file of process.argv.slice(1)) {
+            await page.goto(pathToFileURL(file).href);
+            for (const phase of ["initial", "reset", "reload"]) {
+                if (phase === "reset") await page.click("#reset");
+                if (phase === "reload") await page.reload();
+                await page.evaluate(() => { window.copied = ""; });
+                await page.click(phase === "reset" ? "#copy-again" : "#copy");
+                samples.push(await page.evaluate(() => [
+                    document.querySelector("#route").textContent,
+                    document.querySelector("#checklist").value.split("\n")[0],
+                    window.copied.split("\n")[0], window.copied.includes("上海 ⇄ 成都")
+                ]));
+            }
+        }
+        console.log(JSON.stringify({samples, errors, external}));
+    } finally { await browser.close(); }
+})().catch(() => {process.exitCode=1});
+"""
+    result = subprocess.run(
+        [NODE, "-e", program, *files], check=True, timeout=60, capture_output=True
+    )
+    audit = json.loads(result.stdout)
+    print(audit)
+    assert audit["errors"] == audit["external"] == 0
+    one, both = "上海 → 成都", "上海 ⇄ 成都"
+    assert audit["samples"][:3] == [[one, one, one, False]] * 3
+    for title, first, copied, round_trip in audit["samples"][3:]:
+        assert title == both and first == copied and first.startswith(both) and round_trip
 
 
 def test_partial_and_diagnostic(payload):

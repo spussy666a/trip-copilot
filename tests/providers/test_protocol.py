@@ -473,6 +473,87 @@ async def test_stderr_limit_drains_both_streams_without_parsing_failure(monkeypa
     assert "ECONNRESET" not in str(exc.value)
 
 
+@pytest.mark.parametrize("key", [None, "diagnostic-fixture+only"], ids=["trial", "personal"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "HTTP 429请求过于频繁",
+        "HTTP 401未授权",
+        "HTTP 403禁止访问",
+        "HTTP 429.00 CNY",
+        "HTTP 4290",
+        "429.00 CNY",
+        "failure",
+    ],
+)
+async def test_flyai_m3_bounded_stderr(monkeypatch, key, tail):
+    limit = 4096
+    echo = b"diagnostic-fixture%252Bonly" if key else b"test"
+    start = b"x" * (limit - 10) + echo
+    # A decimal point or an extra digit can arrive on the next read.
+    offset = 8 if tail in ("HTTP 429.00 CNY", "HTTP 4290") else 6
+    body = start.ljust(3 * limit - offset, b" ") + tail.encode()
+    proc = Process(stderr=body.ljust(1024 * 1024, b" "), code=int(tail == "failure"))
+    sizes = []
+    read = proc.stderr.read
+
+    async def track(n=-1):
+        sizes.append(n)
+        return await read(n)
+
+    async def launch(*args, **kwargs):
+        return proc
+
+    proc.stderr.read = track
+    capture = Mock(wraps=fliggy._exit_error)
+    monkeypatch.setattr(fliggy, "_exit_error", capture)
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    cli = CLI("node", "local.cjs", access=fliggy.Access(key))
+    error = None
+    try:
+        await cli.call("search-flight", {})
+    except (PermissionError, Limited, base.QueryFailure) as exc:
+        error = exc
+    assert proc.stderr.at_eof() and sizes and all(0 < n <= limit for n in sizes)
+    if tail == "failure":
+        assert isinstance(error, base.QueryFailure)
+        retained = capture.call_args.args[-1]
+        assert len(retained) <= limit
+        assert not key or b"diagnostic" not in retained + str(error).encode()
+    elif tail.startswith(("HTTP 401", "HTTP 403")):
+        assert isinstance(error, PermissionError)
+    elif tail.startswith("HTTP 429请"):
+        assert isinstance(error, Limited)
+    else:
+        assert error is None
+
+
+async def test_flyai_m3_personal_timeout_reaps_all(monkeypatch):
+    class Hanging(Process):
+        def kill(self):
+            self.returncode = -1
+
+        async def wait(self):
+            if self.returncode is None:
+                await asyncio.Event().wait()
+            return self.returncode
+
+    proc = Hanging(stderr=b"x" * 1048576, code=None)
+
+    async def launch(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    cli = CLI("node", "local.cjs", access=fliggy.Access("synthetic-only"))
+    before = asyncio.all_tasks()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(cli.call("search-flight", {}), 0.2)
+    assert proc.returncode == -1 and proc.stderr.at_eof()
+    assert not asyncio.all_tasks() - before
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="Needs local Node for pipe backpressure")
 async def test_real_pipes_and_timeout_reap(monkeypatch, tmp_path):
     launch = asyncio.create_subprocess_exec

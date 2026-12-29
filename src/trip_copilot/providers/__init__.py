@@ -19,10 +19,15 @@ from .mcp import Client
 ADAPTERS = {"fliggy": fliggy, "tuniu": tuniu, "rollinggo": rollinggo_mcp}
 
 
-async def _run(provider, snapshot, cache, offline, start, allowed):
+def flyai_access():
+    return fliggy.Access(secret("FLYAI_API_KEY"))
+
+
+async def _run(provider, snapshot, cache, offline, start, allowed, access):
     async with AsyncExitStack() as stack:
         call = None
-        access = fliggy.Access(secret("FLYAI_API_KEY")) if provider == "fliggy" else None
+        if provider == "fliggy" and access is None:
+            access = flyai_access()
         if not offline:
             if provider == "fliggy":
                 call = fliggy.installed(access=access)
@@ -42,7 +47,12 @@ async def _run(provider, snapshot, cache, offline, start, allowed):
 
 
 async def collect(
-    snapshot: Snapshot, *, enabled: set[str], offline: bool, cache_dir: Path
+    snapshot: Snapshot,
+    *,
+    enabled: set[str],
+    offline: bool,
+    cache_dir: Path,
+    flyai: fliggy.Access | None = None,
 ) -> Snapshot:
     selected = channels(enabled)
     if selected.keys() - ADAPTERS.keys() or (enabled and snapshot.demo):
@@ -54,7 +64,18 @@ async def collect(
         return out
     with Cache(cache_dir).batch(offline=offline) as cache:
         results = await asyncio.gather(
-            *(_run(p, snapshot, cache, offline, start, selected[p]) for p in names),
+            *(
+                _run(
+                    p,
+                    snapshot,
+                    cache,
+                    offline,
+                    start,
+                    selected[p],
+                    flyai if p == "fliggy" else None,
+                )
+                for p in names
+            ),
             return_exceptions=True,
         )
     for name, result in zip(names, results, strict=True):

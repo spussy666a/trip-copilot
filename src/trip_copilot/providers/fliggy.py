@@ -16,10 +16,13 @@ from urllib.parse import unquote
 from ..cache import digest
 from ..config import FLIGGY_BUNDLE, FLIGGY_VERIFIED_NODE_MAJOR, validate_flyai
 from ..models import ProviderStatus, StayOffer, TransportOffer, parse_fen
-from .base import Page, QueryFailure, Runner, count, currency, local, matches, route, rows
-from .mcp import Limited, check_error
+from .base import Page, QueryFailure, Runner, count, currency, local, matches, quote_id, route, rows
+from .mcp import Limited
 
 STDERR_LIMIT = 4096
+_HTTP_ERROR = re.compile(
+    r"(?i)http(?:/[0-9.]{1,8})?\s+(?:status\s+(?:code\s+)?)?([45][0-9]{2})(?![0-9.])"
+)
 TRAVEL_FLAGS = {
     "origin",
     "destination",
@@ -188,12 +191,30 @@ def installed(*, access=None, probe=False):
     return cli
 
 
-async def _read_stderr(stream: asyncio.StreamReader) -> bytes:
+async def _read_stderr(stream: asyncio.StreamReader, access: Access) -> tuple[bytes, str | None]:
+    """Drain the pipe even after a denial or a redacted/truncated diagnostic."""
     prefix = bytearray()
-    while chunk := await stream.read(STDERR_LIMIT):
-        if len(prefix) < STDERR_LIMIT:
-            prefix.extend(chunk[: STDERR_LIMIT - len(prefix)])
-    return bytes(prefix)
+    tail = b""
+    denial = None
+    truncated = False
+    while True:
+        chunk = await stream.read(STDERR_LIMIT)
+        window = tail + chunk
+        text = window.decode("utf-8", "replace")
+        if not denial and (match := _HTTP_ERROR.search(text)):
+            # At the end of a chunk the next byte could still be a digit or a decimal point.
+            if not chunk or match.end() < len(text):
+                denial = match[1]
+        if not chunk:
+            # Check the entire bounded prefix, even when the stream returned tiny fragments.
+            # Truncation could otherwise expose just the start of an encoded credential.
+            if access.key and (truncated or access.contains(prefix.decode("utf-8", "replace"))):
+                return b"", denial
+            return bytes(prefix), denial
+        tail = window[-128:]
+        space = STDERR_LIMIT - len(prefix)
+        prefix.extend(chunk[:space])
+        truncated |= len(chunk) > space
 
 
 async def _reap(proc, tasks):
@@ -286,68 +307,81 @@ class CLI:
             if status is not None and status.calls is not None:
                 status.calls += 1
             tasks.append(asyncio.create_task(proc.stdout.read()))
-            # In key mode inspect the full diagnostic before extracting a bounded error code.
-            read_error = proc.stderr.read() if self.access.key else _read_stderr(proc.stderr)
-            tasks.append(asyncio.create_task(read_error))
+            tasks.append(asyncio.create_task(_read_stderr(proc.stderr, self.access)))
             tasks.append(asyncio.create_task(proc.wait()))
             pending = set(tasks)
             while pending:
                 done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     task.result()
-            data, stderr, code = (task.result() for task in tasks)
+            data, (stderr, denial), code = (task.result() for task in tasks)
         except BaseException:
             cleanup = asyncio.gather(_reap(proc, tasks), return_exceptions=True)
             while not cleanup.done():
                 with suppress(asyncio.CancelledError):
                     await asyncio.shield(cleanup)
             raise
-        diagnostic = stderr.decode("utf-8", "replace")
-        _check_denial(diagnostic)
         if code:
-            _check_denial(data.decode("utf-8", "replace"))
-            if self.access.contains(diagnostic):
-                stderr = b""
-            raise _exit_error(self.runtime, code, stderr[:STDERR_LIMIT])
+            if denial:
+                _failure(denial)
+            if match := _HTTP_ERROR.search(data.decode("utf-8", "replace")):
+                _failure(match[1])
+            raise _exit_error(self.runtime, code, stderr)
         try:
             result = json.loads(data)
         except ValueError:
+            if denial:
+                _failure(denial)
+            if match := _HTTP_ERROR.search(data.decode("utf-8", "replace")):
+                _failure(match[1])
             raise ValueError("飞猪响应格式无效") from None
         _check_business(result)
-        if result["status"] != 0 or result.get("error"):
-            try:
-                check_error(result)
-            except RuntimeError:
-                raise QueryFailure("飞猪上游接口报错，未采用报价") from None
+        if denial:
+            _failure(denial)
+        if result["status"] != 0:
+            _failure(None)
         return self.access.scrub(result)
 
     __call__ = call
 
 
-def _check_denial(text):
-    match = re.search(
-        r'(?im)(?:^\s*|\b(?:http(?:/\d[.\d]*)?|status(?:code)?|errorcode|code)\b["\s:=]+)'
-        r"(401|403|429)\b",
-        text,
-    )
-    if match:
-        if match[1] == "429":
-            raise Limited()
+def _failure(code):
+    if code == "429":
+        raise Limited()
+    if code in ("401", "403"):
         raise PermissionError
+    raise QueryFailure("飞猪上游接口报错，未采用报价")
 
 
 def _check_business(obj):
-    # Only inspect status and error fields. Fares and stock may also equal 401/403/429.
-    if not isinstance(obj, dict):
-        return
-    for name in ("status", "statusCode", "errorCode", "code", "httpStatus", "httpStatusCode"):
-        if isinstance(obj.get(name), (int, str)):
-            _check_denial("status=" + str(obj[name]))
-    for name in ("message", "msg", "systemMessage", "errorMessage", "error"):
-        if isinstance(obj.get(name), str):
-            _check_denial(obj[name])
-    for name in ("data", "error"):
-        _check_business(obj.get(name))
+    # Inspect every envelope before looking at any message. Never scan item prices or counts.
+    pending = [obj]
+    messages = []
+    failed = False
+    while pending:
+        part = pending.pop()
+        if not isinstance(part, dict):
+            continue
+        pending.extend((part.get("data"), part.get("error")))
+        for name in ("httpStatus", "httpStatusCode", "statusCode", "errorCode", "code", "status"):
+            value = part.get(name)
+            if value is None or value == "":
+                continue
+            code = str(value).strip()
+            if re.fullmatch(r"[45][0-9]{2}", code):
+                _failure(code)
+            if code not in ("0", "200", "OK", "SUCCESS"):
+                failed = True
+        if part.get("error") or part.get("success") is False or part.get("isError") is True:
+            failed = True
+        for name in ("message", "msg", "systemMessage", "errorMessage", "error"):
+            if isinstance(part.get(name), str):
+                messages.append(part[name])
+    for text in messages:
+        if match := _HTTP_ERROR.search(text):
+            _failure(match[1])
+    if failed:
+        _failure(None)
 
 
 def _price(item):
@@ -378,13 +412,32 @@ def safe_link(value, *, hotel=False):
     if (
         hotel
         and host.startswith("hotel.")
-        and re.fullmatch(r"/hotel_detail2?\.htm\?(?:shid|shId|hotelId)=[1-9][0-9]{0,17}", path)
+        and re.fullmatch(r"/hotel_detail2?\.htm\?(?ai:shid|hotelid)=[1-9][0-9]{0,17}", path)
     ):
         return value
     return None
 
 
+def _hotel_identity(store, name, checkin, checkout):
+    return ("hotel", store, name, str(checkin), str(checkout))
+
+
+def hotel_link(stay: StayOffer):
+    """Bind even cached links to this exact offer without using the shared property registry."""
+    link = safe_link(stay.quote.link, hotel=True)
+    if not link or "?" not in link:
+        return link
+    store = link.partition("=")[2]
+    # Existing v2 identities use the API's original numeric or text representation.
+    for value in (store, int(store)):
+        identity = _hotel_identity(value, stay.hotel, stay.checkin, stay.checkout)
+        if stay.quote.id == quote_id("fliggy", identity):
+            return link
+    return None
+
+
 def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
+    _check_business(data)
     ticket_example = ""
 
     def parse(item):
@@ -467,18 +520,24 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
 
 
 def parse_hotels(page: Page, data, q):
+    _check_business(data)
+
     def parse(item):
+        ids = [v for k, v in item.items() if k.lower() == "shid"]
+        store = ids[0] if len(ids) == 1 else None
+        if any(str(v) != str(store) for k, v in item.items() if k.lower() == "hotelid"):
+            store = None
         quote = page.quote(
             "fliggy",
-            ("hotel", item.get("shId"), item["name"], str(q.checkin), str(q.checkout)),
+            _hotel_identity(store, item["name"].strip(), q.checkin, q.checkout),
             _price(item),
             link=safe_link(item.get("detailUrl"), hotel=True),
             reference_quantity=count(item.get("quantity")),
             currency=currency(data, data["data"], item, default="CNY"),
         )
-        page.offers.append(
-            StayOffer(quote=quote, hotel=item["name"], checkin=q.checkin, checkout=q.checkout)
-        )
+        stay = StayOffer(quote=quote, hotel=item["name"], checkin=q.checkin, checkout=q.checkout)
+        quote.link = hotel_link(stay)
+        page.offers.append(stay)
 
     items = rows(data["data"], "itemList")
     page.upstream_count = len(items)
