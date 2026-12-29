@@ -166,11 +166,13 @@ class Runner:
         started: float,
         *,
         probe: bool = False,
+        access=None,
     ):
         if probe and (offline or cache is not None):
             raise ValueError("单向实查禁止混入缓存")
         self.probe = probe
-        self.probe_limit = 2
+        self.probe_limit = 3 if provider == "fliggy" else 2
+        self.access = access
         self.provider = provider
         self.allowed: set[str] | None = None
         self.query = query
@@ -184,6 +186,8 @@ class Runner:
         self.quota = None
         alias = os.getenv(provider.upper() + "_ACCOUNT_ALIAS") or "default"
         self.account = digest(provider, alias)
+        if access is not None:
+            self.account = digest(provider, alias, access.scope)
         self.query_key = digest("v2", self.account, query.model_dump(mode="json"))
 
     def _reserve(self):
@@ -234,10 +238,15 @@ class Runner:
         upstream_window=None,
     ) -> Page | None:
         if self.probe:
-            # Enforce order and the two-call ceiling even if an adapter adds a fallback.
-            sequence = ("flight.out", "rail.out")
+            # Only FlyAI may append a single explicitly selected hotel search.
+            sequence = ("flight.out", "rail.out", "hotel")
             if len(self.status) >= self.probe_limit or name != sequence[len(self.status)]:
                 raise ValueError("单向实查不允许追加请求")
+            if self.provider == "fliggy" and (
+                tool != ("search-flight", "search-train", "search-hotel")[len(self.status)]
+                or any(s.status not in ("ok", "partial", "empty") for s in self.status.values())
+            ):
+                raise ValueError("飞猪单向实查顺序或状态无效")
         if self.allowed is not None and name.partition(".")[0] not in self.allowed:
             return None
         key = digest(self.query_key, name, tool, args, context)
@@ -246,6 +255,8 @@ class Runner:
         if cached:
             try:
                 page = Page.model_validate_json(cached)
+                if self.access and self.access.contains(page.model_dump_json()):
+                    raise ValueError("忽略不安全的缓存")
                 if self.offline or page.expires_at > datetime.now(CN):
                     self.status[label] = page.status(cached=True)
                     self.offers.extend(page.offers)
@@ -284,6 +295,8 @@ class Runner:
                 end = min(end, local(result["expiresAt"]))
             page = Page(observed_at=now, expires_at=end, upstream_window=upstream_window)
             parse(page, result)
+            if self.access and self.access.contains(page.model_dump_json()):
+                raise QueryFailure("返回内容含敏感字段，未采用")
             final = page.status()
             final.calls = status.calls
             final.attempts = status.attempts
@@ -321,6 +334,8 @@ class Runner:
             status.reason = "响应格式不符，未采用"
         except QueryFailure as exc:
             status.reason = str(exc) if self.provider == "fliggy" else "供应商查询失败"
+            if self.access and self.access.contains(status.reason):
+                status.reason = "飞猪查询失败，诊断已隐去"
         except (httpx.HTTPError, RuntimeError):
             status.reason = "供应商查询失败"
         except Exception:

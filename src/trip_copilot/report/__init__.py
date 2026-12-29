@@ -222,6 +222,15 @@ _CHANNELS = {
 
 def _verification(quote, hotel):
     source = quote.source.lower()
+    if source == "fliggy":
+        from ..providers.fliggy import safe_link
+
+        link = safe_link(quote.link, hotel=hotel)
+        return VerificationEntry(
+            tier="verified_deep_link" if link and urlsplit(link).path != "/" else "channel_entry",
+            url=link or _CHANNELS[source],
+            login="飞猪需登录或扫码后核价",
+        )
     link = _safe_link(quote.link)
     deep = bool(link and link.startswith("https://rollinggo.cn/"))
     if deep and (not hotel or source in _CHANNELS and source != "rollinggo"):
@@ -412,7 +421,7 @@ def _public_data(payload: TripReportPayload) -> dict:
                 unit_price = quote.amount_fen
                 if unit_price is None:
                     unit_price = parse_fen(quote.raw_price)
-                if unit_price is not None:
+                if unit_price is not None and (unit_price or quote.source != "fliggy"):
                     currency = (
                         quote.currency
                         if re.fullmatch("[A-Z]{3}", quote.currency or "")
@@ -534,6 +543,35 @@ def _template() -> tuple[str, str]:
         return files(__package__).joinpath(name).read_text(encoding="utf-8")
 
     script = read("ranking.js") + "\n" + read("workbench.js")
+    # The combination checklist is hidden for a one-way probe. Its public
+    # verification entries are also useful next to the individual offers.
+    script += """
+(() => {
+    const data = window.__TRIP_DATA__;
+    const offers = document.querySelectorAll("#offers .offer");
+    [...data.transports, ...data.stays].forEach(({quote}, i) => {
+        if (quote.source !== "fliggy" || !quote.link || !offers[i]) return;
+        const a = document.createElement("a");
+        a.href = quote.link;
+        a.rel = "noopener noreferrer";
+        a.target = "_blank";
+        a.dataset.tier = quote.entry.tier;
+        a.textContent = quote.entry.tier === "verified_deep_link"
+            ? "飞猪 · 商品详情 ↗" : "飞猪 · 渠道入口，需重新检索 ↗";
+        offers[i].append(a);
+    });
+    if (data.provider_status["fliggy.flight.out"]?.reason.includes("未查返程")
+            && !data.provider_status["fliggy.flight.back"]) {
+        document.getElementById("raw-options").open = true;
+        const issues = document.querySelector("#issues details");
+        if (issues) issues.open = true;
+        const route = data.query.origin + " → " + data.query.destination;
+        document.getElementById("route").textContent = route;
+        document.title = route + " · Trip Copilot";
+        document.getElementById("query-summary").textContent = "仅查去程 · 查看全部条件";
+    }
+})();
+"""
     digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     html = (
         read("workbench.html")

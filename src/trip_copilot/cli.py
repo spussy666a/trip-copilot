@@ -8,7 +8,7 @@ from pathlib import Path
 import typer
 from pydantic import ValidationError
 
-from .config import DEFAULT_CACHE, DEFAULT_OUTPUT, channels
+from .config import DEFAULT_CACHE, DEFAULT_OUTPUT, InvalidFlyAIKey, channels
 from .inputs import read_snapshot, supplement
 from .models import CN, parse_fen
 
@@ -76,13 +76,22 @@ def probe(
     provider: str = typer.Option(..., help="只选 fliggy 或 tuniu"),
     depart: str = typer.Option(..., help="未来出发日期 YYYY-MM-DD"),
     output: Path | None = None,
+    require_key: bool = False,
+    checkin: str | None = None,
+    checkout: str | None = None,
 ):
-    """单向实查上海至成都。仅查去程航班和 G 字头列车，最多两次，不重试。"""
+    """单向实查上海至成都。飞猪可用 --checkin 和 --checkout 加查成都酒店一次。"""
     from .pipeline import probe as search
     from .report import render
 
     try:
         day = date.fromisoformat(depart)
+        start = date.fromisoformat(checkin) if checkin is not None else None
+        end = date.fromisoformat(checkout) if checkout is not None else None
+        if (start is not None or end is not None) and not (start and end and day <= start < end):
+            raise ValueError
+        if provider != "fliggy" and (require_key or end):
+            raise ValueError
         if provider not in ("fliggy", "tuniu") or not datetime.now(CN).date() < day < date.max:
             raise ValueError
         target = output or DEFAULT_OUTPUT / datetime.now(CN).strftime("probe-%Y%m%d-%H%M%S-%f.html")
@@ -91,16 +100,22 @@ def probe(
         target.parent.mkdir(parents=True, exist_ok=True)
         file = target.open("x", encoding="utf-8", newline="\n")
     except (OSError, ValueError):
-        typer.echo("请指定 fliggy 或 tuniu、未来日期和新的 .html 文件", err=True)
+        typer.echo(
+            "请指定 fliggy 或 tuniu、未来日期和新的 .html 文件。飞猪住宿需同时指定合法入住与离店日期。",
+            err=True,
+        )
         raise typer.Exit(2)
     created = None
     written = False
     try:
         with file:
             created = os.fstat(file.fileno())
-            report = asyncio.run(search(provider, day))
+            report = asyncio.run(
+                search(provider, day, require_key=require_key, checkin=start, checkout=end)
+            )
             if report is None:
-                typer.echo("本机未检测到 TUNIU_API_KEY，调用 0 次，配置后无需重启即可重试。")
+                name = "FLYAI_API_KEY" if provider == "fliggy" else "TUNIU_API_KEY"
+                typer.echo(f"本机未检测到 {name}，调用 0 次，配置后无需重启即可重试。")
                 raise typer.Exit(3)
             if provider == "tuniu":
                 typer.echo("已检测到 TUNIU_API_KEY")
@@ -117,20 +132,23 @@ def probe(
         written = True
     except typer.Exit:
         raise
+    except InvalidFlyAIKey as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1)
     except (OSError, ValueError, RuntimeError):
         typer.echo("单向查询或报告写入失败，未重试", err=True)
         raise typer.Exit(1)
     finally:
         if not written:
             _discard_empty(target, created)
-    typer.echo(f"已写入离线工作台 · {len(report.transports)} 条单项候选")
+    typer.echo(f"已写入离线工作台 · {len(report.transports) + len(report.stays)} 条单项候选")
     if output is None:
         typer.echo(str(target))
-    if len(report.provider_status) != 2 or any(
+    if len(report.provider_status) != (3 if end else 2) or any(
         s.status not in ("ok", "partial", "empty") for s in report.provider_status.values()
     ):
         raise typer.Exit(1)
-    if not report.transports:
+    if not (report.transports or report.stays):
         raise typer.Exit(3)
 
 
@@ -266,6 +284,9 @@ def plan(
         typer.echo("报告生成失败，请检查输入与输出目录", err=True)
         raise typer.Exit(1)
     typer.echo(f"{len(payload.combinations)} 组 · {target}")
+    if (status := payload.provider_status.get("fliggy")) and status.status == "unauthorized":
+        typer.echo(status.reason, err=True)
+        raise typer.Exit(1)
     if open_report:
         webbrowser.open(target.resolve().as_uri())
     if not (payload.transports or payload.stays or payload.bundles):

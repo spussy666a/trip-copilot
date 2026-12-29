@@ -11,7 +11,7 @@ uv run trip-copilot plan --input outputs/my-trip.json --provider fliggy --offlin
 
 后一条仅检查本机对应缓存。无候选时报告会列出原因。建议用不同 `--cache-dir` 分离测试、生产数据，受限账号的限额库必须共用。打开 HTML 不会调用供应商。
 
-## 单向交通实查
+## 单向实查
 
 在项目根目录运行。日期换成未来且在售的日期。两个命令独立，按授权只运行需要的一个。默认在 `outputs/` 生成带时间戳的离线 HTML，也可用 `--output` 指定新的 HTML 文件。
 
@@ -27,11 +27,11 @@ uv run trip-copilot probe --provider fliggy --depart 2026-12-30
 uv run trip-copilot probe --provider tuniu --depart 2026-12-30
 ```
 
-固定上海至成都，先航班、再列车，每类最多一次。只查首页，本地仅保留 G 字头直达列车。没有 G 车次不代表全天无车。实查不使用输入文件、演示或报价缓存，不重试、不翻页、不查详情、返程、住宿、接驳或其它来源，不发起组合预订、下单或支付。每次查询有 20 秒上限。首个请求被拒、超时或失败就停止。返回值 0 表示获得候选，1 表示失败或受限，2 表示参数或目标路径无效，3 表示缺少 Key 或无候选。查看来源状态及「查看单项候选与余量」。v2 工作台要求返程和住宿日期，自动用次日作返程占位，单向报告没有往返排名。
+固定上海至成都，先航班、再列车，每类最多一次。只查首页，本地仅保留直达航班和 G 字头直达列车。没有 G 车次不代表全天无车。仅在飞猪同时指定入住和离店日期时追加一次酒店首页查询。每次上限 20 秒，遇 401、403、429、超时或其他失败立即停止后续查询。实查不使用输入文件、演示或报价缓存，不重试、不翻页、不查详情、返程、接驳或其它来源，不发起组合预订、下单或支付。返回值 0 表示获得候选，1 表示失败或受限，2 表示参数或目标路径无效，3 表示缺少必需的 Key 或无候选。v2 工作台用离店日或去程次日作返程占位，单向报告没有往返排名。
 
 ### 飞猪
 
-使用已审核的 Node 22 和 FlyAI 1.0.16，无需个人 Key。显式指定两个现有文件的绝对路径优先，路径错误或 Node 主版本不符时停止。以下 PowerShell 例子假定本地已将可信工具放在对应位置，仅设置当前终端的非敏感路径。
+飞猪实查预检要求 Node 22.24.0 和 @fly-ai/flyai-cli 1.0.16。显式指定两个现有文件的绝对路径优先。以下 PowerShell 例子假定本地已将可信工具放在对应位置，仅设置当前终端的非敏感路径。
 
 ```powershell
 $env:FLIGGY_NODE_PATH = (Resolve-Path .cache/live/node.exe).Path
@@ -39,9 +39,17 @@ $env:FLIGGY_CLI_PATH = (Resolve-Path .cache/live/node_modules/@fly-ai/flyai-cli/
 uv run trip-copilot probe --provider fliggy --depart 2026-12-30
 ```
 
-未指定时先查用户目录下的 `.trip-copilot/tools/node22/node.exe`（非 Windows 用 `node22/bin/node`）与 `.trip-copilot/tools/node_modules/@fly-ai/flyai-cli/dist/flyai-bundle.cjs`。其后尝试受信 PATH 中的 `node22`、`node`，CLI 还查 Windows 用户 npm 目录和 `flyai` 对应的 JS 入口。无需更改全局 PATH。只启动 Node 及本地 JS，不执行 npm、shell 或安装脚本。子进程仅继承必要系统变量，不传渠道凭据。只有成功退出且上游状态正常才采纳结果。
+未指定时先查用户目录下的 `.trip-copilot/tools/node22/node.exe`（非 Windows 用 `node22/bin/node`）与 `.trip-copilot/tools/node_modules/@fly-ai/flyai-cli/dist/flyai-bundle.cjs`。其后尝试受信 PATH 中的 `node22`、`node`，CLI 还查 Windows 用户 npm 目录和 `flyai` 对应的 JS 入口。无需更改全局 PATH。只启动 Node 及本地 JS，不执行 npm、shell 或安装脚本。版本预检不传凭据，业务子进程隔离用户目录及配置，只按需注入飞猪 Key。
 
-航班数字 `ticketPrice` 为每人参考价。列车分席别读取 `segment.quantity` 作为参考余量，不据此承诺全团能按同价购买。掩码保留原串，缺价或掩码不折算为零。上游返回至少十项或明确有后页时，报告提示可能截断。
+仅在已授权查询三项且需要个人 Key 时运行以下命令，日期须在未来，离店晚于入住，入住不早于出发。
+
+```sh
+uv run trip-copilot probe --provider fliggy --require-key --depart 2027-01-08 --checkin 2027-01-08 --checkout 2027-01-10
+```
+
+每次显式启用飞猪时，按进程非空值、Windows 当前用户注册表、仓库外用户文件的顺序查找 `FLYAI_API_KEY`。仅接受无空白的可打印 ASCII 原值。非法值会停止飞猪查询，不回退到体验模式。缺失时 `--require-key` 在预检前退出，普通查询保留体验模式。规划的在线查询与离线回放均按体验模式或个人 Key 短指纹隔离报价缓存，换 Key 或历史无身份缓存均不会误命中。不要在命令、日志或飞猪配置里填写 Key。
+
+展开「查看单项候选与余量」核对。航班 ticketPrice 和列车方案 price 为每人参考价，航段余量不保证多人同价，列车 quantity 为空时余票未知。酒店 price 仅为展示价，不乘晚数，房型、计价单位、税费、可订库存和整段含税总价待核实。掩码保留原串，缺价和零值不作为有效报价。上游返回至少十项或明确有后页时，报告提示可能截断。仅保留允许的 HTTPS 官方入口及指定酒店详情路径的纯数字门店参数，其他链接降级到飞猪渠道入口，需要手动检索。页面离线打开，点击才跳转。
 
 ### 途牛
 
@@ -51,7 +59,7 @@ uv run trip-copilot probe --provider fliggy --depart 2026-12-30
 
 只有显式 `probe --provider tuniu` 才查找 `TUNIU_API_KEY`。缺失时零请求，填写后无需重启 Orca 即可再次执行该命令。普通 `plan --provider tuniu` 仍使用独立的[OAuth](https://open.tuniu.com/mcp/docs/guide/mcp-auth.html) 进程变量 `TUNIU_ACCESS_TOKEN`。API Key 不作 Bearer，两种模式不混发、不自动回退。不要把 Key 放进命令、URL、仓库、日志、截图或附件。
 
-凭据读取函数只允许 `TUNIU_API_KEY`、`TUNIU_ACCESS_TOKEN`、`ROLLINGGO_API_KEY`、`TRIP_AMAP_KEY`。每次只取请求的名称，按当前进程、Windows 当前用户注册表 `HKCU\Environment`、仓库外已有的 `%USERPROFILE%\.trip-copilot\secrets.env` 顺序读取。文件为 UTF-8，每行 `KEY=VALUE`，不加引号，不执行或展开内容。限制文件仅本人可读。已有进程值优先，不缓存值或缺失结果。离线与演示不查询凭据。普通规划保留原有渠道的进程环境入口。
+凭据读取函数只允许 `FLYAI_API_KEY`、`TUNIU_API_KEY`、`TUNIU_ACCESS_TOKEN`、`ROLLINGGO_API_KEY`、`TRIP_AMAP_KEY`。每次只取请求的名称，按当前进程、Windows 当前用户注册表 `HKCU\Environment`、仓库外已有的 `%USERPROFILE%\.trip-copilot\secrets.env` 顺序读取。文件为 UTF-8，每行 `KEY=VALUE`，不加引号，不执行或展开内容。限制文件仅本人可读。已有进程值优先，不缓存值或缺失结果。演示不查询凭据。离线仅在显式启用飞猪时读取其 Key 来匹配缓存，不启动渠道工具。普通规划保留其他渠道的进程环境入口。
 
 实查与普通规划共用下述原子配额。Key 格式无效时不发请求、不扣额。每次发送前单独预占，含失败每 60 秒最多 5 次、24 小时最多 50 次。首次预占航班时在同一事务、同一时点核对两个窗口和暂停状态。启动时仅余一次则本轮只查航班，即使中途有旧记录过窗也不查列车。初始至少剩两次时，列车发送前仍需重新预占，其他进程可能先用掉余量。
 

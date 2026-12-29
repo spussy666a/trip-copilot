@@ -10,8 +10,15 @@ from .config import channels, secret
 from .models import CN, ProviderStatus, Snapshot, TripQuery, TripReportPayload
 
 
-async def probe(provider: str, depart: date) -> TripReportPayload | None:
-    """Single-source live search. No input data, cache, return leg or hotel."""
+async def probe(
+    provider: str,
+    depart: date,
+    *,
+    require_key=False,
+    checkin: date | None = None,
+    checkout: date | None = None,
+) -> TripReportPayload | None:
+    """Single-source search. An explicit stay enables one additional FlyAI call."""
     from .engine.combine import build_report
     from .providers import fliggy, mcp, tuniu
     from .providers.base import Runner
@@ -19,38 +26,62 @@ async def probe(provider: str, depart: date) -> TripReportPayload | None:
 
     if provider not in ("fliggy", "tuniu") or depart <= datetime.now(CN).date():
         raise ValueError("单向实查仅允许未来日期和指定来源")
+    if (
+        (checkin is None) != (checkout is None)
+        or provider != "fliggy"
+        and (checkout or require_key)
+    ):
+        raise ValueError("飞猪住宿需同时指定入住和离店日期")
     # v2 needs a return date even for a report containing only outbound offers.
     query = TripQuery(
-        origin="上海", destination="成都", depart=depart, return_date=depart + timedelta(days=1)
+        origin="上海",
+        destination="成都",
+        depart=depart,
+        return_date=checkout or depart + timedelta(days=1),
+        checkin=checkin,
+        checkout=checkout,
     )
     snapshot = Snapshot(query=query)
-    key = secret("TUNIU_API_KEY") if provider == "tuniu" else None
-    if provider == "tuniu" and not key:
+    key = secret("TUNIU_API_KEY" if provider == "tuniu" else "FLYAI_API_KEY")
+    if (provider == "tuniu" or require_key) and not key:
         return None
-    if key is not None and not mcp.valid_api_key(key):
+    if provider == "tuniu" and not mcp.valid_api_key(key):
         snapshot.provider_status["tuniu.flight.out"] = ProviderStatus(
             status="unauthorized", calls=0, reason="凭据格式无效，未发起查询"
         )
     else:
+        access = None
         if provider == "tuniu":
             call = partial(mcp.tuniu_search, api_key=key)
             collect = tuniu.probe
         else:
-            call = fliggy.installed()
+            access = fliggy.Access(key)
+            call = fliggy.installed(access=access, probe=True)
             collect = fliggy.collect
-        run = Runner(provider, query, None, False, call, monotonic(), probe=True)
+        run = Runner(provider, query, None, False, call, monotonic(), probe=True, access=access)
         run.allowed = {"flight", "rail"}
+        if checkout:
+            run.allowed.add("hotel")
         await collect(run)
         snapshot.provider_status.update(run.status)
         merge(snapshot, run.offers)
     flight = snapshot.provider_status[f"{provider}.flight.out"]
-    flight.reason = " · ".join(filter(None, ("单向仅查去程，未查返程和住宿", flight.reason)))
+    scope = "仅查去程，未查返程" if checkout else "单向仅查去程，未查返程和住宿"
+    flight.reason = " · ".join(filter(None, (scope, flight.reason)))
     report = build_report(snapshot, datetime.now(CN))
     report.requested_sources = [f"{provider}.flight", f"{provider}.rail"]
     report.issues = [
         "单向实查上海至成都，仅查去程航班和 G 字头列车首页。返程与住宿日期为格式占位，未查询。",
         "请展开单项候选。票价和各席余量仅供参考，未核实全团同价库存。",
     ]
+    if checkout:
+        report.requested_sources.append("fliggy.hotel")
+        report.issues = [
+            f"{depart} 上海至成都单向，仅查首页直达航班和 G 字头列车，未查返程。"
+            f"成都酒店查询范围为 {checkin} 入住至 {checkout} 离店。",
+            "票价仅供参考，航段余量不代表同价库存，列车余量未知时不能推断有票或售罄。",
+            "酒店展示价仅供参考，计价单位、房型、税费、可订库存和整段含税总价均未知。",
+        ]
     return report
 
 

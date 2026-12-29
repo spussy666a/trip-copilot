@@ -24,6 +24,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     for key in (
+        "FLYAI_API_KEY",
         "ROLLINGGO_API_KEY",
         "TUNIU_ACCESS_TOKEN",
         "TUNIU_API_KEY",
@@ -37,7 +38,9 @@ def sandbox(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("external call")
 
-    monkeypatch.setattr(fliggy, "installed", lambda: None)
+    monkeypatch.setattr("trip_copilot.config._user_environment", lambda _: "")
+    monkeypatch.setattr("trip_copilot.config._user_file", lambda _: None)
+    monkeypatch.setattr(fliggy, "installed", lambda **_: None)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", forbidden)
 
 
@@ -109,7 +112,7 @@ async def test_fliggy_windows_and_minute_filter(snapshot, monkeypatch):
                 item["journeys"][0]["segments"][0]["depDateTime"] = args["dep-date"] + " 18:44"
         return {"data": {"itemList": items}}
 
-    monkeypatch.setattr(fliggy, "installed", lambda: search)
+    monkeypatch.setattr(fliggy, "installed", lambda **_: search)
     result = await run(snapshot, {"fliggy.flight", "fliggy.rail"})
     assert len(calls) == 4
     for _, args in calls:
@@ -293,12 +296,120 @@ def install_replays(monkeypatch):
     monkeypatch.setattr(Client, "call", call)
     monkeypatch.setenv("ROLLINGGO_API_KEY", "sample-only")
     monkeypatch.setenv("TUNIU_ACCESS_TOKEN", "sample-only")
-    monkeypatch.setattr(fliggy, "installed", lambda: fake_flyai(calls))
+    monkeypatch.setattr(fliggy, "installed", lambda **_: fake_flyai(calls))
     return calls
 
 
 async def run(snapshot, enabled=ALL, offline=False, root=Path("cache")):
     return await collect(snapshot, enabled=enabled, cache_dir=root, offline=offline)
+
+
+async def test_flyai_cache_tracks_credentials_and_redacts_echo(snapshot, monkeypatch):
+    from trip_copilot import config
+    from trip_copilot.pipeline import generate
+    from trip_copilot.report import render
+
+    calls = []
+    monkeypatch.setattr("trip_copilot.providers.secret", config.secret)
+
+    def installed(*, access):
+        async def fetch(tool, args):
+            calls.append(access.scope)
+            await asyncio.sleep(0)
+            return {"data": {"itemList": [{"name": "测试旅店", "price": prices[access.key]}]}}
+
+        return fetch
+
+    monkeypatch.setattr(fliggy, "installed", installed)
+    prices = {None: "¥2xx", "fake-A+": "¥297", "fake-B+": "¥310"}
+    enabled = {"fliggy.hotel"}
+    for key, price in prices.items():
+        monkeypatch.setenv("FLYAI_API_KEY", key or "")
+        assert not (await run(snapshot, enabled, offline=True)).stays
+        first = await run(snapshot, enabled)
+        assert first.stays[0].quote.raw_price == price
+        assert not price_product(snapshot.query, first.stays[0]).charges
+        for offline in (True, False):
+            replay = await run(snapshot, enabled, offline=offline)
+            assert replay.stays == first.stays and replay.provider_status["fliggy.hotel"].calls == 0
+    assert len(set(calls)) == len(calls) == 3 and calls[0] == "trial"
+    assert all(v.startswith("personal_key:") for v in calls[1:])
+    monkeypatch.setenv("FLYAI_API_KEY", "fake-A+")
+    assert (await run(snapshot, enabled)).stays[0].quote.raw_price == "¥297"
+    assert len(calls) == 3
+    monkeypatch.setenv("FLYAI_API_KEY", " fake-A+")
+    denied = await run(snapshot, enabled)
+    assert denied.provider_status["fliggy"].status == "unauthorized" and len(calls) == 3
+    assert not denied.stays
+
+    monkeypatch.setenv("FLYAI_API_KEY", "fake-C+")
+    encoded = "%66ake-C%252B"
+
+    async def echo(*args):
+        return {"data": {"itemList": [{"name": encoded, "price": "¥300"}]}}
+
+    monkeypatch.setattr(fliggy, "installed", lambda **_: echo)
+    report = await generate(snapshot, enabled=enabled, offline=False, cache_dir=Path("cache"))
+    assert not report.stays and report.provider_status["fliggy.hotel"].status == "error"
+    payload = render(report) + report.model_dump_json()
+    cache = Path("cache/providers.sqlite3").read_bytes()
+    for v in ("fake-A+", "fake-B+", "fake-C+", encoded):
+        assert v not in payload and v.encode() not in cache
+
+
+async def test_flyai_concurrent_runs_keep_their_own_scope(snapshot, monkeypatch):
+    from contextvars import ContextVar
+
+    identity = ContextVar("identity")
+    monkeypatch.setattr("trip_copilot.providers.secret", lambda _: identity.get())
+    barrier = asyncio.Barrier(2)
+
+    def installed(*, access):
+        async def call(*args):
+            await asyncio.wait_for(barrier.wait(), timeout=3)
+            price = "¥297" if access.key == "example-A" else "¥301"
+            return {"data": {"itemList": [{"name": "酒店", "price": price}]}}
+
+        return call
+
+    monkeypatch.setattr(fliggy, "installed", installed)
+
+    async def task(key, offline):
+        identity.set(key)
+        report = await run(snapshot, {"fliggy.hotel"}, offline)
+        return report.stays[0].quote.raw_price
+
+    for offline in (False, True):
+        assert await asyncio.gather(task("example-A", offline), task("example-B", offline)) == [
+            "¥297",
+            "¥301",
+        ]
+
+
+async def test_flyai_unscoped_cache_not_reused(snapshot, monkeypatch):
+    # A low-level v2 reader can still replay the old namespace, but a new plan cannot guess its owner.
+    with Cache(Path("cache")).batch(offline=False) as cache:
+        old = base.Runner("fliggy", snapshot.query, cache, False, fake_flyai([]), base.monotonic())
+        old.allowed = {"hotel"}
+        await fliggy.collect(old)
+        assert old.offers
+    for key in ("", "personal-example"):
+        monkeypatch.setenv("FLYAI_API_KEY", key)
+        report = await run(snapshot, {"fliggy.hotel"}, offline=True)
+        assert report.provider_status["fliggy.hotel"].status == "cache_miss"
+
+
+@pytest.mark.parametrize("price", [0, "0.00", "¥0", None, "¥2xx", "9xx"])
+def test_flyai_no_false_zero_or_hotel_inventory(snapshot, price):
+    p = page()
+    fliggy.parse_hotels(
+        p, {"data": {"itemList": [{"name": "门店", "price": price}]}}, snapshot.query
+    )
+    offer = p.offers[0]
+    assert offer.room is offer.plan is offer.quote.available is offer.quote.tax_included is None
+    assert offer.quote.amount_fen is None and offer.quote.basis == "lead"
+    assert offer.quote.raw_price == (price if "x" in str(price) else None)
+    assert not price_product(snapshot.query, offer).charges
 
 
 async def test_selected_capability_only(snapshot, monkeypatch):
@@ -685,7 +796,7 @@ async def test_timeout_isolated(snapshot, monkeypatch):
     async def hangs(*args):
         await asyncio.sleep(30)
 
-    monkeypatch.setattr(fliggy, "installed", lambda: hangs)
+    monkeypatch.setattr(fliggy, "installed", lambda **_: hangs)
     monkeypatch.setattr(base, "SEARCH_SECONDS", 0.3)
     start = perf_counter()
     result = await run(snapshot, {"fliggy", "rollinggo"})
@@ -706,6 +817,6 @@ async def test_unexpected(snapshot, monkeypatch, response, status):
     async def reply(*args):
         return {"data": {"itemList": response}}
 
-    monkeypatch.setattr(fliggy, "installed", lambda: reply)
+    monkeypatch.setattr(fliggy, "installed", lambda **_: reply)
     result = await run(snapshot, {"fliggy"})
     assert all(s.status == status and s.calls == 1 for s in result.provider_status.values())

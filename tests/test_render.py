@@ -233,6 +233,51 @@ def test_untrusted_links_omitted(payload, url):
     assert "link" not in extract(render(payload))["stays"][0]["quote"]
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://www.fliggy.com/",
+        "javascript:alert(1)",
+        "https://user@www.fliggy.com/",
+        "https://www.fliggy.com:443/",
+        "https://evil.fliggy.com/",
+        "https://fliggy.com.evil/",
+        "https://www.alitrip.com./",
+        "https://www.alitrip.com\\@evil/",
+        "https://www.alitrip.com/?sid=123",
+        "https://www.alitrip.com/%0A",
+        "https://www.alitrip.com/\n",
+        "https://www.alitrip.com/#token=example",
+        "https://hotel.fliggy.com/hotel_detail2.htm?shid=12&%2574oken=x",
+        "https://hotel.fliggy.com/hotel_detail2.htm?shid=12%26session=123",
+        "https://hotel.fliggy.com/hotel_detail2.htm?shid=12&phone=123",
+        "https://hotel.fliggy.com/hotel_detail2.htm?shid=12&shid=123",
+        "https://www.alitrip.com/?redirect=https://evil.example/",
+        "https://www.tuniu.com/",
+        "https://www.fliggy.com/\x7f",
+    ],
+)
+def test_flyai_unsafe_links_fall_back_to_channel(payload, link):
+    from trip_copilot.providers.fliggy import safe_link
+
+    assert safe_link(link, hotel=True) is None
+    quote = payload.stays[0].quote
+    quote.source, quote.link = "fliggy", link
+    exported = extract(render(payload))["stays"][0]["quote"]
+    assert exported["link"] == "https://www.fliggy.com/"
+    assert exported["entry"]["tier"] == "channel_entry"
+
+
+def test_flyai_official_link_scope_and_tiers(payload):
+    link = "https://hotel.alitrip.com/hotel_detail2.htm?shid=123"
+    for offer in (payload.transports[0], payload.stays[0]):
+        offer.quote.source, offer.quote.link = "fliggy", link
+    data = extract(render(payload))
+    assert data["transports"][0]["quote"]["entry"]["tier"] == "channel_entry"
+    hotel = data["stays"][0]["quote"]
+    assert hotel["link"] == link and hotel["entry"]["tier"] == "verified_deep_link"
+
+
 def test_partial_and_diagnostic(payload):
     payload.legacy = True
     c = payload.combinations[0]
@@ -286,7 +331,8 @@ def replay(tmp_path, monkeypatch):
         item = {"adultPrice": 750, "journeys": [{"journeyType": "直达", "segments": [segment]}]}
         return {"data": {"itemList": [item]}}
 
-    monkeypatch.setattr("trip_copilot.providers.fliggy.installed", lambda: local)
+    monkeypatch.setattr("trip_copilot.providers.secret", lambda name: None)
+    monkeypatch.setattr("trip_copilot.providers.fliggy.installed", lambda **_: local)
 
     def run(query, prime, enabled, transfers=()):
         snapshot = Snapshot(query=query, transfers=list(transfers))

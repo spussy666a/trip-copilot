@@ -1,6 +1,8 @@
 """Run only an existing FlyAI Node installation, without a shell or npm."""
 
 import asyncio
+import base64
+import html
 import json
 import os
 import re
@@ -8,11 +10,14 @@ import shutil
 import subprocess
 from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
-from ..config import FLIGGY_BUNDLE, FLIGGY_VERIFIED_NODE_MAJOR
-from ..models import ProviderStatus, StayOffer, TransportOffer
+from ..cache import digest
+from ..config import FLIGGY_BUNDLE, FLIGGY_VERIFIED_NODE_MAJOR, validate_flyai
+from ..models import ProviderStatus, StayOffer, TransportOffer, parse_fen
 from .base import Page, QueryFailure, Runner, count, currency, local, matches, route, rows
-from .mcp import check_error
+from .mcp import Limited, check_error
 
 STDERR_LIMIT = 4096
 TRAVEL_FLAGS = {
@@ -30,19 +35,48 @@ FLAGS = {
 }
 
 
+class Access:
+    """One validated credential snapshot for the process, cache namespace and output checks."""
+
+    def __init__(self, key: str | None):
+        self.key = validate_flyai(key)
+        self.scope = "personal_key:" + digest(key)[:24] if key else "trial"
+        self._variants = ()
+        if key:
+            encoded = base64.b64encode(key.encode()).decode().rstrip("=")
+            self._variants = (
+                key,
+                json.dumps(key)[1:-1],
+                encoded,
+                encoded.replace("+", "-").replace("/", "_"),
+            )
+
+    def contains(self, value: str) -> bool:
+        if not self.key:
+            return False
+        for _ in range(5):
+            if any(part in value for part in self._variants):
+                return True
+            decoded = html.unescape(unquote(value))
+            if decoded == value:
+                return False
+            value = decoded
+        return True  # Refuse opaque, multiply encoded input.
+
+    def scrub(self, obj):
+        if not self.key:
+            return obj
+        if isinstance(obj, dict):
+            return {k: self.scrub(v) for k, v in obj.items() if not self.contains(k)}
+        if isinstance(obj, list):
+            return [self.scrub(v) for v in obj]
+        if isinstance(obj, str) and self.contains(obj):
+            return None
+        return obj
+
+
 def _environment():
-    allowed = {
-        "PATH",
-        "HOME",
-        "USERPROFILE",
-        "TMP",
-        "TEMP",
-        "SYSTEMROOT",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "LANG",
-    }
-    return {k: os.environ[k] for k in allowed if k in os.environ}
+    return {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG") if k in os.environ}
 
 
 def check_node_runtime(node: str) -> str | None:
@@ -107,7 +141,7 @@ def _entry():
     return next((p for p in candidates if p.is_absolute() and p.is_file()), None)
 
 
-def installed():
+def installed(*, access=None, probe=False):
     """An explicit path is authoritative. Never execute a shell shim or install a package."""
     try:
         entry = _entry()
@@ -134,10 +168,23 @@ def installed():
     except (OSError, ValueError, RuntimeError) as exc:
         reason = str(exc) if isinstance(exc, QueryFailure) else "飞猪本机工具路径无效"
         return CLI(None, None, error=reason)
-    cli = CLI(str(node), entry)
+    cli = CLI(str(node), entry, access=access)
     if cli.runtime and not cli.runtime.startswith(f"Node v{FLIGGY_VERIFIED_NODE_MAJOR}."):
         cli.preflight_error = f"版本预检不兼容 · {cli.runtime}，请设置 FLIGGY_NODE_PATH"
         cli.runtime = None
+    if probe and cli.runtime:
+        try:
+            manifest = json.loads((entry.parent.parent / "package.json").read_bytes())
+            compatible = (
+                cli.runtime == "Node v22.24.0"
+                and manifest.get("name") == "@fly-ai/flyai-cli"
+                and manifest.get("version") == "1.0.16"
+            )
+        except (OSError, ValueError, AttributeError):
+            compatible = False
+        if not compatible:
+            cli.preflight_error = "版本预检失败，实查需要 Node 22.24.0 和 FlyAI 1.0.16"
+            cli.runtime = None
     return cli
 
 
@@ -164,8 +211,9 @@ async def _reap(proc, tasks):
 
 
 class CLI:
-    def __init__(self, node, entry, *, error=None):
+    def __init__(self, node, entry, *, error=None, access=None):
         self.command = (node, str(entry))
+        self.access = access or Access(None)
         if error:
             self.preflight_error = error
             self.runtime = None
@@ -175,7 +223,8 @@ class CLI:
             self.runtime = check_node_runtime(node)
         except QueryFailure as exc:
             self.runtime = None
-            self.preflight_error = str(exc)
+            if not self.access.contains(str(exc)):
+                self.preflight_error = str(exc)
 
     async def call(self, tool: str, args: dict, *, status: ProviderStatus | None = None):
         if tool not in FLAGS or args.keys() - FLAGS[tool]:
@@ -189,6 +238,34 @@ class CLI:
             if not v or v.startswith("-") or re.search(r"[\x00-\x1f]", v):
                 raise ValueError("飞猪参数无效")
             argv.extend(["--" + k, v])
+        if any(self.access.contains(arg) for arg in (*self.command, tool, *argv)):
+            raise QueryFailure("飞猪查询参数无效")
+        try:
+            with TemporaryDirectory(prefix="flyai-") as home:
+                env = _environment()
+                for name in (
+                    "HOME",
+                    "USERPROFILE",
+                    "TMP",
+                    "TEMP",
+                    "TMPDIR",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                    "XDG_CONFIG_HOME",
+                    "XDG_CACHE_HOME",
+                ):
+                    env[name] = home
+                if self.access.key:
+                    env["FLYAI_API_KEY"] = self.access.key
+                return await self._execute(tool, argv, env, status)
+        except TimeoutError:
+            raise TimeoutError from None
+        except Exception as exc:
+            if self.access.contains(str(exc)):
+                raise QueryFailure("飞猪查询失败，诊断已隐去") from None
+            raise
+
+    async def _execute(self, tool, argv, env, status):
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.command,
@@ -197,7 +274,8 @@ class CLI:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=_environment(),
+                env=env,
+                cwd=env["HOME"],
             )
         except (asyncio.CancelledError, TimeoutError):
             if status is not None:
@@ -208,7 +286,9 @@ class CLI:
             if status is not None and status.calls is not None:
                 status.calls += 1
             tasks.append(asyncio.create_task(proc.stdout.read()))
-            tasks.append(asyncio.create_task(_read_stderr(proc.stderr)))
+            # In key mode inspect the full diagnostic before extracting a bounded error code.
+            read_error = proc.stderr.read() if self.access.key else _read_stderr(proc.stderr)
+            tasks.append(asyncio.create_task(read_error))
             tasks.append(asyncio.create_task(proc.wait()))
             pending = set(tasks)
             while pending:
@@ -222,21 +302,56 @@ class CLI:
                 with suppress(asyncio.CancelledError):
                     await asyncio.shield(cleanup)
             raise
+        diagnostic = stderr.decode("utf-8", "replace")
+        _check_denial(diagnostic)
         if code:
-            raise _exit_error(self.runtime, code, stderr)
-        result = json.loads(data)
-        if result["status"] != 0:
+            _check_denial(data.decode("utf-8", "replace"))
+            if self.access.contains(diagnostic):
+                stderr = b""
+            raise _exit_error(self.runtime, code, stderr[:STDERR_LIMIT])
+        try:
+            result = json.loads(data)
+        except ValueError:
+            raise ValueError("飞猪响应格式无效") from None
+        _check_business(result)
+        if result["status"] != 0 or result.get("error"):
             try:
                 check_error(result)
             except RuntimeError:
                 raise QueryFailure("飞猪上游接口报错，未采用报价") from None
-        return result
+        return self.access.scrub(result)
 
     __call__ = call
 
 
+def _check_denial(text):
+    match = re.search(
+        r'(?im)(?:^\s*|\b(?:http(?:/\d[.\d]*)?|status(?:code)?|errorcode|code)\b["\s:=]+)'
+        r"(401|403|429)\b",
+        text,
+    )
+    if match:
+        if match[1] == "429":
+            raise Limited()
+        raise PermissionError
+
+
+def _check_business(obj):
+    # Only inspect status and error fields. Fares and stock may also equal 401/403/429.
+    if not isinstance(obj, dict):
+        return
+    for name in ("status", "statusCode", "errorCode", "code", "httpStatus", "httpStatusCode"):
+        if isinstance(obj.get(name), (int, str)):
+            _check_denial("status=" + str(obj[name]))
+    for name in ("message", "msg", "systemMessage", "errorMessage", "error"):
+        if isinstance(obj.get(name), str):
+            _check_denial(obj[name])
+    for name in ("data", "error"):
+        _check_business(obj.get(name))
+
+
 def _price(item):
-    return next(
+    value = next(
         (
             item[k]
             for k in ("adultPrice", "ticketPrice", "price")
@@ -244,6 +359,29 @@ def _price(item):
         ),
         None,
     )
+    return None if parse_fen(value) == 0 else value
+
+
+def safe_link(value, *, hotel=False):
+    """Accept only literal public routes. Never forward redirects or opaque parameters."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(
+        r"https://((?:(?:www|hotel|sjipiao|train|h5)\.)?(?:fliggy|alitrip)\.com)(/.*)?",
+        value,
+    )
+    if not match:
+        return None
+    host, path = match.groups()
+    if not path or path == "/":
+        return f"https://{host}/"
+    if (
+        hotel
+        and host.startswith("hotel.")
+        and re.fullmatch(r"/hotel_detail2?\.htm\?(?:shid|shId|hotelId)=[1-9][0-9]{0,17}", path)
+    ):
+        return value
+    return None
 
 
 def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
@@ -253,7 +391,7 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
         nonlocal ticket_example
         (journey,) = rows(item, "journeys")
         if journey.get("journeyType") != "直达":
-            page.reason = "无匹配直达班次"
+            page.reason = "仅保留直达班次"
             return
         (seg,) = rows(journey, "segments")
         code = seg["marketingTransportNo"]
@@ -275,9 +413,7 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
         dep, arr = local(seg["depDateTime"]), local(seg["arrDateTime"])
         seat = seg.get("seatClassName")
         price = _price(item)
-        quantity = item.get("quantity")
-        if mode == "rail" and seat:
-            quantity = seg.get("quantity", quantity)
+        quantity = seg.get("quantity", item.get("quantity"))
         quote = page.quote(
             "fliggy",
             (
@@ -293,6 +429,7 @@ def parse_travel(page: Page, data, q, mode, direction, *, probe=False):
             ),
             price,
             unit="person",
+            link=safe_link(item.get("jumpUrl")),
             reference_quantity=count(quantity),
             currency=currency(data, data["data"], item, journey, seg, default="CNY"),
         )
@@ -335,6 +472,7 @@ def parse_hotels(page: Page, data, q):
             "fliggy",
             ("hotel", item.get("shId"), item["name"], str(q.checkin), str(q.checkout)),
             _price(item),
+            link=safe_link(item.get("detailUrl"), hotel=True),
             reference_quantity=count(item.get("quantity")),
             currency=currency(data, data["data"], item, default="CNY"),
         )
@@ -342,7 +480,10 @@ def parse_hotels(page: Page, data, q):
             StayOffer(quote=quote, hotel=item["name"], checkin=q.checkin, checkout=q.checkout)
         )
 
-    page.add_rows(rows(data["data"], "itemList"), parse)
+    items = rows(data["data"], "itemList")
+    page.upstream_count = len(items)
+    page.possibly_truncated = len(items) >= 10 or data["data"].get("hasMore") is True
+    page.add_rows(items, parse)
 
 
 def _travel_request(run: Runner, mode, direction):
@@ -366,36 +507,41 @@ def _travel_request(run: Runner, mode, direction):
     )
 
 
-async def collect(run: Runner):
+def _hotel_request(run: Runner):
     q = run.query
+    args = {
+        "dest-name": q.destination,
+        "check-in-date": str(q.checkin),
+        "check-out-date": str(q.checkout),
+    }
+    if q.hotel_area:
+        args["poi-name"] = q.hotel_area
+    return run.request(
+        "hotel",
+        "search-hotel",
+        args,
+        lambda p, d: parse_hotels(p, d, q),
+        hotel=True,
+        track_launch=isinstance(run.call, CLI),
+    )
+
+
+async def collect(run: Runner):
     if run.probe:
         for mode in ("flight", "rail"):
             page = await _travel_request(run, mode, "out")
             if page is None or run.status[f"fliggy.{mode}.out"].status in ("invalid", "expired"):
                 break
+        else:
+            if run.allowed and "hotel" in run.allowed:
+                await _hotel_request(run)
     else:
         requests = [
             _travel_request(run, mode, direction)
-            for mode in dict.fromkeys(q.modes)
+            for mode in dict.fromkeys(run.query.modes)
             for direction in ("out", "back")
         ]
-        args = {
-            "dest-name": q.destination,
-            "check-in-date": str(q.checkin),
-            "check-out-date": str(q.checkout),
-        }
-        if q.hotel_area:
-            args["poi-name"] = q.hotel_area
-        requests.append(
-            run.request(
-                "hotel",
-                "search-hotel",
-                args,
-                lambda p, d: parse_hotels(p, d, q),
-                hotel=True,
-                track_launch=isinstance(run.call, CLI),
-            )
-        )
+        requests.append(_hotel_request(run))
         await asyncio.gather(*requests)
     for status in run.status.values():
         if (

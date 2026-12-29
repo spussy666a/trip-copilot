@@ -112,16 +112,264 @@ def test_file_is_external_and_key_specific(tmp_path, monkeypatch, isolated):
     assert config.secret("TUNIU_API_KEY") is None
 
 
+FLY = "FLYAI_API_KEY"
+FLY_ARGS = [
+    "probe",
+    "--provider",
+    "fliggy",
+    "--require-key",
+    "--depart",
+    str(DAY),
+    "--checkin",
+    str(DAY),
+    "--checkout",
+    "2099-01-10",
+    "--output",
+    "probe.html",
+]
+
+
+def test_flyai_hot_read_without_trimming(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "_in_checkout", lambda _: False)
+    file = tmp_path / ".trip-copilot/secrets.env"
+    file.parent.mkdir()
+    registry = {}
+
+    def query(_, name):
+        assert name == FLY
+        return registry.get(name, ""), 1
+
+    monkeypatch.setitem(
+        sys.modules,
+        "winreg",
+        SimpleNamespace(
+            HKEY_CURRENT_USER=0,
+            REG_SZ=1,
+            REG_EXPAND_SZ=2,
+            OpenKey=lambda *args: nullcontext(),
+            QueryValueEx=query,
+        ),
+    )
+    assert config.secret(FLY) is None
+    file.write_text(f"{FLY}=file-one\n", encoding="utf-8-sig")
+    assert config.secret(FLY) == "file-one"
+    for bad in (b"file-two ", b"bad\rvalue", b"\xff", b"bad\nvalue", b""):
+        file.write_bytes(FLY.encode() + b"=" + bad + b"\r\n")
+        with pytest.raises(config.InvalidFlyAIKey):
+            config.secret(FLY)
+    registry[FLY] = "registry-one"
+    assert config.secret(FLY) == "registry-one"
+    registry[FLY] = "registry-two"
+    monkeypatch.setenv(FLY, "")
+    assert config.secret(FLY) == "registry-two"
+    registry[FLY] = " registry-two"
+    with pytest.raises(config.InvalidFlyAIKey):
+        config.secret(FLY)
+    monkeypatch.setenv(FLY, KEY)
+    assert config.secret(FLY) == KEY
+    monkeypatch.setenv(FLY, TOKEN)
+    assert config.secret(FLY) == TOKEN
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        None,
+        "  ",
+        " bad",
+        "bad ",
+        "bad value",
+        "bad\n",
+        "\rbad",
+        "a\tb",
+        "a\x7fb",
+        "\x00no",
+        "键",
+        "bad\u00a0",
+    ],
+)
+def test_flyai_rejected_before_preflight(monkeypatch, bad, isolated):
+    monkeypatch.setattr(fliggy, "check_node_runtime", isolated)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", isolated)
+    if bad is not None:
+        monkeypatch.setenv(FLY, bad)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    assert result.exit_code == (3 if bad is None else 1)
+    assert "调用 0 次" in result.output
+    assert ("未检测到" if bad is None else "格式无效") in result.output
+    assert not Path(".cache").exists() and not Path(".trip-copilot").exists()
+
+
+def fly_reply(tool):
+    if tool == "search-hotel":
+        item = {
+            "name": "样例酒店",
+            "price": "¥297",
+            "detailUrl": "https://hotel.fliggy.com/hotel_detail2.htm?shid=1234",
+        }
+    else:
+        rail = tool == "search-train"
+        seg = {
+            "marketingTransportNo": "G706" if rail else "MU5419",
+            "seatClassName": "二等座" if rail else "经济舱",
+            "depStationName": "上海",
+            "arrStationName": "成都",
+            "depDateTime": f"{DAY} 08:00",
+            "arrDateTime": f"{DAY} 15:00",
+            "quantity": None if rail else "1",
+        }
+        item = {
+            "price" if rail else "ticketPrice": "957.00" if rail else "400.00",
+            "journeys": [{"journeyType": "直达", "segments": [seg]}],
+            "jumpUrl": "https://sjipiao.fliggy.com/" if not rail else "https://evil.invalid/",
+        }
+    return {"status": 0, "data": {"itemList": [item]}}
+
+
+def fake_flyai_process(monkeypatch, reply):
+    calls = []
+    busy = False
+    monkeypatch.setenv(FLY, KEY)
+    monkeypatch.setenv("TUNIU_API_KEY", TOKEN)
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
+    monkeypatch.setattr(
+        fliggy, "installed", lambda *, access, probe: fliggy.CLI("node", "local.cjs", access=access)
+    )
+
+    async def launch(node, entry, tool, *args, **kwargs):
+        nonlocal busy
+        assert not busy
+        busy = True
+        env = kwargs["env"]
+        assert env[FLY] == KEY and TOKEN not in str(env)
+        assert KEY not in str((node, entry, tool, args))
+        assert Path(env["HOME"]).is_dir() and env["HOME"] == env["USERPROFILE"]
+        assert env["HOME"] != os.environ["USERPROFILE"]
+        calls.append((tool, dict(zip(args[::2], args[1::2], strict=True))))
+        result = reply(tool)
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        stdout.feed_data(json.dumps(result).encode())
+        stderr.feed_data(b"x" * 4090 + KEY.encode())
+        stdout.feed_eof()
+        stderr.feed_eof()
+
+        async def wait():
+            nonlocal busy
+            await asyncio.sleep(0)
+            busy = False
+            return 0
+
+        return SimpleNamespace(stdout=stdout, stderr=stderr, wait=wait)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    return calls
+
+
+def test_flyai_serial_prices_and_safe_output(monkeypatch, isolated):
+    monkeypatch.setattr(Cache, "batch", isolated)
+    monkeypatch.setattr(Cache, "read", isolated)
+    monkeypatch.setattr(Cache, "queue", isolated)
+    encoded = "%66ixture%2Dkey-only"
+
+    def reply(tool):
+        data = fly_reply(tool)
+        data["message"] = KEY
+        item = data["data"]["itemList"][0]
+        if tool == "search-flight":
+            item["journeys"][0]["segments"][0]["seatClassName"] = encoded
+        if tool == "search-train":
+            item["jumpUrl"] = "https://www.fliggy.com/?tracking=" + KEY
+        return data
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    assert result.exit_code == 0, result.output
+    assert [t for t, _ in calls] == ["search-flight", "search-train", "search-hotel"]
+    for _, args in calls[:2]:
+        assert args["--dep-date"] == str(DAY) and args["--journey-type"] == "1"
+        assert (args["--origin"], args["--destination"]) == ("上海", "成都")
+    assert calls[-1][1] == {
+        "--dest-name": "成都",
+        "--check-in-date": str(DAY),
+        "--check-out-date": "2099-01-10",
+    }
+    html = Path("probe.html").read_text(encoding="utf8")
+    assert all(v not in html + result.output for v in (KEY, TOKEN, encoded, "¥0"))
+    assert result.output.count("调用 1") == result.output.count("返回 1") == 3
+    for v in ("400.00 CNY", "957.00 CNY", "297.00 CNY", "房型、税费、可订库存", "未查返程"):
+        assert v in html
+    assert "594.00 CNY" not in html and html.count('"total_fen":null') == 2
+    assert html.count('"price_display_state":"reference_only"') == 2
+    assert "https://hotel.fliggy.com/hotel_detail2.htm?shid=1234" in html
+    assert "https://sjipiao.fliggy.com/" in html and "https://www.fliggy.com/" in html
+    assert '"reference_quantity":1' in html and '"reference_quantity":null' in html
+
+
+@pytest.mark.parametrize("fail_at", ["search-flight", "search-train"])
+@pytest.mark.parametrize("error", [401, 403, 429, "http", "timeout", "exception"])
+async def test_flyai_denial_stops_serial_probe(monkeypatch, fail_at, error):
+    def reply(tool):
+        if tool != fail_at:
+            return fly_reply(tool)
+        if error == "timeout":
+            raise TimeoutError(KEY)
+        if error == "exception":
+            raise RuntimeError("%66ixture%252Dkey-only")
+        if error == "http":
+            return {"status": -1, "message": "HTTP 403 Forbidden"}
+        return {"status": 0, "data": {"errorCode": error, "itemList": []}}
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    report = await pipeline.probe(
+        "fliggy", DAY, require_key=True, checkin=DAY, checkout=date(2099, 1, 10)
+    )
+    assert len(calls) == (1 if fail_at == "search-flight" else 2)
+    last = list(report.provider_status.values())[-1]
+    assert last.status == {429: "limited", "timeout": "timeout", "exception": "error"}.get(
+        error, "unauthorized"
+    )
+    assert KEY not in report.model_dump_json() + render(report)
+    assert "ixture%252Dkey" not in report.model_dump_json() + render(report)
+
+
+async def test_flyai_exception_reason_is_not_exported(monkeypatch):
+    monkeypatch.setenv(FLY, KEY)
+
+    async def fail(*args):
+        raise fliggy.QueryFailure("%66ixture%252Dkey-only " + KEY)
+
+    monkeypatch.setattr(fliggy, "installed", lambda **_: fail)
+    report = await pipeline.probe("fliggy", DAY, require_key=True)
+    assert "诊断已隐去" in report.provider_status["fliggy.flight.out"].reason
+    for value in (KEY, "%66ixture%252Dkey-only"):
+        assert value not in report.model_dump_json() + render(report)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--checkin", str(DAY)],
+        ["--checkout", "2099-01-10"],
+        ["--checkin", str(DAY), "--checkout", str(DAY)],
+        ["--checkin", "2099-01-07", "--checkout", "2099-01-10"],
+    ],
+)
+def test_flyai_bad_dates_have_no_side_effects(monkeypatch, isolated, options):
+    monkeypatch.setattr(pipeline, "secret", isolated)
+    result = CliRunner().invoke(app, FLY_ARGS[:6] + options)
+    assert result.exit_code == 2 and not Path("outputs").exists()
+
+
 @pytest.mark.parametrize("failure", [False, True])
 def test_flyai_command_is_one_way_and_credential_free(monkeypatch, isolated, failure):
     calls = []
-    monkeypatch.setattr(pipeline, "secret", isolated)
     monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
-    monkeypatch.setattr(fliggy, "installed", lambda: fliggy.CLI("node", "local.cjs"))
+    monkeypatch.setattr(fliggy, "installed", lambda **_: fliggy.CLI("node", "local.cjs"))
     monkeypatch.setenv("TUNIU_API_KEY", KEY)
     monkeypatch.setenv("TUNIU_ACCESS_TOKEN", TOKEN)
 
     async def launch(node, entry, tool, *params, **kwargs):
+        assert "FLYAI_API_KEY" not in kwargs["env"]
         assert KEY not in str(kwargs) and TOKEN not in str(kwargs)
         args = dict(zip(params[::2], params[1::2], strict=True))
         assert args == {

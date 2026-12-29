@@ -9,7 +9,7 @@ from time import monotonic
 import httpx
 
 from ..cache import Cache
-from ..config import channels
+from ..config import InvalidFlyAIKey, channels, secret
 from ..models import ProviderStatus, Snapshot
 from ..resolver import merge
 from . import fliggy, rollinggo_mcp, tuniu
@@ -22,9 +22,10 @@ ADAPTERS = {"fliggy": fliggy, "tuniu": tuniu, "rollinggo": rollinggo_mcp}
 async def _run(provider, snapshot, cache, offline, start, allowed):
     async with AsyncExitStack() as stack:
         call = None
+        access = fliggy.Access(secret("FLYAI_API_KEY")) if provider == "fliggy" else None
         if not offline:
             if provider == "fliggy":
-                call = fliggy.installed()
+                call = fliggy.installed(access=access)
             else:
                 key = os.getenv(
                     "TUNIU_ACCESS_TOKEN" if provider == "tuniu" else "ROLLINGGO_API_KEY"
@@ -34,7 +35,7 @@ async def _run(provider, snapshot, cache, offline, start, allowed):
                         httpx.AsyncClient(timeout=4, trust_env=False)
                     )
                     call = Client(http, provider, key).call
-        runner = Runner(provider, snapshot.query, cache, offline, call, start)
+        runner = Runner(provider, snapshot.query, cache, offline, call, start, access=access)
         runner.allowed = allowed
         await ADAPTERS[provider].collect(runner)
         return runner
@@ -57,7 +58,9 @@ async def collect(
             return_exceptions=True,
         )
     for name, result in zip(names, results, strict=True):
-        if isinstance(result, BaseException):
+        if isinstance(result, InvalidFlyAIKey):
+            out.provider_status[name] = ProviderStatus(status="unauthorized", reason=str(result))
+        elif isinstance(result, BaseException):
             out.provider_status[name] = ProviderStatus(status="error", reason="来源暂不可用")
         else:
             out.provider_status.update(result.status)

@@ -19,6 +19,11 @@ from trip_copilot.providers.fliggy import CLI, check_node_runtime
 from trip_copilot.providers.mcp import Client, Limited
 
 
+@pytest.fixture(autouse=True)
+def no_real_access(monkeypatch):
+    monkeypatch.setattr("trip_copilot.providers.secret", lambda name: None)
+
+
 @pytest.mark.parametrize(
     "provider,tool,url",
     [
@@ -127,20 +132,7 @@ class Process:
 
 async def test_node_argv(monkeypatch):
     cmds, probes = [], []
-    safe = {
-        key: "test-only"
-        for key in (
-            "PATH",
-            "HOME",
-            "USERPROFILE",
-            "TMP",
-            "TEMP",
-            "SYSTEMROOT",
-            "LOCALAPPDATA",
-            "APPDATA",
-            "LANG",
-        )
-    }
+    safe = dict.fromkeys(("PATH", "SYSTEMROOT", "LANG"), "test-only")
     fake = dict.fromkeys(
         [
             "TUNIU_API_KEY",
@@ -150,6 +142,9 @@ async def test_node_argv(monkeypatch):
             "FLYAI_API_KEY",
             "NODE_OPTIONS",
             "OTHER_SENTINEL",
+            "USERPROFILE",
+            "HOME",
+            "APPDATA",
         ],
         "sample-only",
     )
@@ -162,7 +157,10 @@ async def test_node_argv(monkeypatch):
 
     async def launch(*args, **kwargs):
         cmds.append(args)
-        assert "shell" not in kwargs and kwargs["env"] == safe
+        assert "shell" not in kwargs
+        assert set(kwargs["env"].values()).isdisjoint(fake.values())
+        for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "XDG_CONFIG_HOME"):
+            assert kwargs["env"][name] == kwargs["cwd"] != "sample-only"
         return Process()
 
     monkeypatch.setattr(subprocess, "run", probe)
@@ -286,6 +284,75 @@ def test_runtime_preflight(monkeypatch, version):
 
 
 @pytest.mark.parametrize(
+    "node_version,cli_version",
+    [
+        ("v22.24.0", "1.0.16"),
+        ("v22.23.0", "1.0.16"),
+        ("v22.24.0", "1.0.15"),
+    ],
+)
+def test_flyai_probe_preflight_is_pinned_and_keyless(
+    monkeypatch, tmp_path, node_version, cli_version
+):
+    node, entry = tmp_path / "node.exe", tmp_path / "dist/flyai-bundle.cjs"
+    entry.parent.mkdir()
+    entry.touch()
+    node.touch(mode=0o700)
+    (tmp_path / "package.json").write_text(
+        json.dumps({"name": "@fly-ai/flyai-cli", "version": cli_version})
+    )
+    key = "synthetic-test-only"
+    monkeypatch.setattr(
+        os,
+        "environ",
+        {
+            "FLIGGY_NODE_PATH": str(node),
+            "FLIGGY_CLI_PATH": str(entry),
+            "FLYAI_API_KEY": key,
+            "NODE_OPTIONS": "unsafe",
+        },
+    )
+
+    def version(args, **kwargs):
+        assert args == [str(node), "-v"] and kwargs["env"] == {}
+        return subprocess.CompletedProcess(args, 0, node_version.encode())
+
+    monkeypatch.setattr(subprocess, "run", version)
+    call = fliggy.installed(access=fliggy.Access(key), probe=True)
+    assert bool(call.runtime) == ((node_version, cli_version) == ("v22.24.0", "1.0.16"))
+
+
+@pytest.mark.parametrize(
+    "echo", ["fixture+only", "%66ixture%2bonly", "fixture%252Bonly", "Zml4dHVyZStvbmx5"]
+)
+async def test_flyai_scrub_before_truncation_and_diagnostics(monkeypatch, echo):
+    key = "fixture+only"
+    monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: "Node v22.24.0")
+    client = CLI("node", "local.cjs", access=fliggy.Access(key))
+    errors = Mock(wraps=fliggy._exit_error)
+    monkeypatch.setattr(fliggy, "_exit_error", errors)
+    mode = 0
+
+    async def launch(*args, **kwargs):
+        if mode == 2:
+            raise OSError(echo)
+        return Process(
+            json.dumps({"status": 0, "message": echo, "data": {"name": echo}}).encode(),
+            b"x" * 4090 + echo.encode(),
+            mode,
+        )
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    data = await client.call("search-flight", {})
+    assert echo not in json.dumps(data)
+    for mode in (1, 2):
+        with pytest.raises(base.QueryFailure) as exc:
+            await client.call("search-flight", {})
+        assert echo not in str(exc.value) and key not in str(exc.value)
+    assert errors.call_args.args[-1] == b""
+
+
+@pytest.mark.parametrize(
     "exit_code,diagnostic,expected",
     [(3221226505, b"UV_HANDLE_CLOSING", "本机"), (1, b"ECONNRESET", "连接"), (0, b"", "上游")],
 )
@@ -349,7 +416,7 @@ async def test_preflight_once_and_actual_launch_count(tmp_path, monkeypatch, cas
 
     monkeypatch.setattr(subprocess, "run", probe)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
-    monkeypatch.setattr(fliggy, "installed", lambda: CLI("node", "local.cjs"))
+    monkeypatch.setattr(fliggy, "installed", lambda **_: CLI("node", "local.cjs"))
     q = TripQuery(
         origin="上海",
         destination="成都",
@@ -537,7 +604,7 @@ async def launch_report(case, tmp_path, monkeypatch):
 
     runtime = None if case == "rejected" else "Node v22.24.0"
     monkeypatch.setattr(fliggy, "check_node_runtime", lambda _: runtime)
-    monkeypatch.setattr(fliggy, "installed", lambda: CLI("node", "local.cjs"))
+    monkeypatch.setattr(fliggy, "installed", lambda **_: CLI("node", "local.cjs"))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     monkeypatch.setattr(base, "SEARCH_SECONDS", 0.2 if case == "inner" else 8)
     sample = Snapshot(
