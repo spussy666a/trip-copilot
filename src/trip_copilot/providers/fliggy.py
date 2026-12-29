@@ -21,7 +21,8 @@ from .mcp import Limited
 
 STDERR_LIMIT = 4096
 _HTTP_ERROR = re.compile(
-    r"(?i)http(?:/[0-9.]{1,8})?\s+(?:status\s+(?:code\s+)?)?([45][0-9]{2})(?![0-9.])"
+    r"(?i)http(?:/[0-9.]{1,8})?(?:\s+status(?:\s+code)?)?[\s:=]+"
+    r"([45][0-9]{2})(?![0-9]|\.[0-9])"
 )
 TRAVEL_FLAGS = {
     "origin",
@@ -202,8 +203,8 @@ async def _read_stderr(stream: asyncio.StreamReader, access: Access) -> tuple[by
         window = tail + chunk
         text = window.decode("utf-8", "replace")
         if not denial and (match := _HTTP_ERROR.search(text)):
-            # At the end of a chunk the next byte could still be a digit or a decimal point.
-            if not chunk or match.end() < len(text):
+            # A trailing "429" or "429." could still become a number on the next read.
+            if not chunk or text[match.end() : match.end() + 2] not in ("", "."):
                 denial = match[1]
         if not chunk:
             # Check the entire bounded prefix, even when the stream returned tiny fragments.
@@ -381,6 +382,12 @@ def _check_business(obj):
         if match := _HTTP_ERROR.search(text):
             _failure(match[1])
     if failed:
+        # Plain language is meaningful only after an explicit business failure.
+        for text in messages:
+            if any(word in text for word in ("限流", "频繁", "超过调用限制")):
+                raise Limited()
+            if any(word in text for word in ("鉴权", "认证失败", "未授权", "授权失败", "禁止访问")):
+                raise PermissionError
         _failure(None)
 
 
@@ -523,15 +530,19 @@ def parse_hotels(page: Page, data, q):
     _check_business(data)
 
     def parse(item):
-        ids = [v for k, v in item.items() if k.lower() == "shid"]
+        identifiers = {k: v for k, v in item.items() if k.lower() in ("shid", "hotelid")}
+        ids = [v for k, v in identifiers.items() if k.lower() == "shid"]
         store = ids[0] if len(ids) == 1 else None
-        if any(str(v) != str(store) for k, v in item.items() if k.lower() == "hotelid"):
+        if any(str(v) != str(store) for v in identifiers.values()):
             store = None
+        # The quote digest sorts mapping keys. Conflicts distinguish offers but never
+        # establish a trusted scalar store number for a deep link or shared property.
+        identity = store if store is not None else ("unverified", identifiers)
         quote = page.quote(
             "fliggy",
-            _hotel_identity(store, item["name"].strip(), q.checkin, q.checkout),
+            _hotel_identity(identity, item["name"].strip(), q.checkin, q.checkout),
             _price(item),
-            link=safe_link(item.get("detailUrl"), hotel=True),
+            link=safe_link(item.get("detailUrl"), hotel=True) if store is not None else None,
             reference_quantity=count(item.get("quantity")),
             currency=currency(data, data["data"], item, default="CNY"),
         )

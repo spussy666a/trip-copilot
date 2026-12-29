@@ -425,6 +425,101 @@ def test_flyai_h1_failed_empty_page_is_not_success(monkeypatch):
     assert result.exit_code == 1 and "fliggy.rail.out · error" in result.output
 
 
+def flyai_export(html):
+    return json.loads(html.split('id="trip-data">', 1)[1].split("</script>", 1)[0])
+
+
+@pytest.mark.parametrize("at", ["flight", "rail"])
+@pytest.mark.parametrize(
+    "status,message,expected",
+    [
+        (0, "HTTP 429. Too Many Requests", "limited"),
+        (0, "HTTP status code: 403 Forbidden", "unauthorized"),
+        (0, "HTTP: 401 Unauthorized", "unauthorized"),
+        (0, "HTTP=429", "limited"),
+        (0, "HTTP status=403", "unauthorized"),
+        (0, "HTTP 429请求过于频繁", "limited"),
+        (-1, "请求过于频繁", "limited"),
+        (-1, "认证失败", "unauthorized"),
+        (0, "请求过于频繁", "ok"),
+        (0, "认证失败", "ok"),
+    ],
+)
+def test_flyai_final_denial(monkeypatch, at, status, message, expected):
+    tools = ["search-flight", "search-train", "search-hotel"]
+    index = int(at == "rail")
+
+    def reply(tool):
+        data = fly_reply(tool)
+        if tool == tools[index]:
+            data.update(status=status, message=message)
+        return data
+
+    calls = fake_flyai_process(monkeypatch, reply)
+    result = CliRunner().invoke(app, FLY_ARGS)
+    exported = flyai_export(Path("probe.html").read_text(encoding="utf8"))
+    observed = exported["provider_status"][f"fliggy.{at}.out"]
+    actual = [tool for tool, _ in calls]
+    kept = [t["code"] for t in exported["transports"]]
+    retry = bool(observed.get("retry_at"))
+    print(actual, result.exit_code, observed["status"], "retry", retry, "retained", kept)
+    failed = expected != "ok"
+    assert actual == (tools[: index + 1] if failed else tools)
+    assert result.exit_code == int(failed) and observed["status"] == expected
+    assert f" · {expected} · 调用 1" in result.output and retry == (expected == "limited")
+    assert kept == (["MU5419"][:index] if failed else ["MU5419", "G706"])
+    assert len(exported["stays"]) == int(not failed)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [(1111, 1211, 450), (2222, 2322, 299)],
+        [(1111, 1211, 450), (1111, 2322, 450)],
+        [(1111, 1211, 450)] * 2,
+    ],
+    ids=["conflicts", "same-price", "duplicate"],
+)
+async def test_flyai_final_hotel_merge(monkeypatch, rows):
+    async def run(ordered):
+        def reply(tool):
+            data = fly_reply(tool)
+            if tool == "search-hotel":
+                data["data"]["itemList"] = [
+                    {
+                        "name": "样例酒店",
+                        "shId": store,
+                        "hotelId": other,
+                        "price": f"¥{price}",
+                        "detailUrl": f"https://hotel.fliggy.com/hotel_detail2.htm?shid={store}",
+                    }
+                    for store, other, price in ordered
+                ]
+            return data
+
+        calls = fake_flyai_process(monkeypatch, reply)
+        report = await pipeline.probe(
+            "fliggy", DAY, require_key=True, checkin=DAY, checkout=date(2099, 1, 10)
+        )
+        assert [tool for tool, _ in calls] == ["search-flight", "search-train", "search-hotel"]
+        assert all(stay.property_key is None and not stay.quote.link for stay in report.stays)
+        quotes = [item["quote"] for item in flyai_export(render(report))["stays"]]
+        assert all(q["entry"]["tier"] == "channel_entry" for q in quotes)
+        assert all(q["link"] == "https://www.fliggy.com/" for q in quotes)
+        prices = {s.quote.id: s.quote.amount_fen for s in report.stays}
+        public = {q["id"]: q["reference"] for q in quotes}
+        print(ordered, prices, public, "channel_entry", len(quotes))
+        assert len(public) == len(report.stays) == len(quotes) == len(prices)
+        return prices, public
+
+    forward = await run(rows)
+    reverse = await run(rows[::-1])
+    expected = sorted(price for _, _, price in set(rows))
+    assert forward == reverse
+    assert sorted(forward[0].values()) == [price * 100 for price in expected]
+    assert sorted(forward[1].values()) == [f"{price}.00 CNY" for price in expected]
+
+
 @pytest.mark.parametrize("case", ["historical", "cached", "invalid"])
 def test_flyai_m2_plan_uses_only_current_credential_failure(monkeypatch, isolated, case):
     sample = Path(__file__).parents[1] / "fixtures/sha-ctu-weekend.json"

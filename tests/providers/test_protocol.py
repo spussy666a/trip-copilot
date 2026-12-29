@@ -529,6 +529,51 @@ async def test_flyai_m3_bounded_stderr(monkeypatch, key, tail):
         assert error is None
 
 
+@pytest.mark.parametrize("short", [False, True], ids=["4096", "short"])
+@pytest.mark.parametrize(
+    "left,right,expected",
+    [
+        ("HTTP 429", ". Too Many Requests", "429"),
+        ("HTTP 429.", " Too Many Requests", "429"),
+        ("HTTP status co", "de: 403 Forbidden", "403"),
+        ("HTTP: 4", "01 Unauthorized", "401"),
+        ("HTTP", "=429", "429"),
+        ("HTTP status=", "403", "403"),
+        ("HTTP 42", "9请求过于频繁", "429"),
+        ("HTTP 429", "", "429"),
+        ("HTTP 429.", "", "429"),
+        ("HTTP 429", ".00 CNY", None),
+        ("HTTP 429.", "00 CNY", None),
+        ("HTTP 429", "0", None),
+        ("HTTP 429.", "00 CNY HTTP: 401", "401"),
+    ],
+)
+async def test_flyai_final_stderr_boundaries(left, right, expected, short):
+    # Split after left at the end of the second 4096-byte read, or at every byte.
+    limit = 4096
+    head = b"x" * (limit - 5) + b"mock%252Bcredential"
+    prefix = head.ljust(2 * limit - len(left), b" ")
+    body = (left + right).encode()
+    pieces = [head[:limit], head[limit:], prefix[len(head) :]]
+    if short:
+        pieces.extend(body[i : i + 1] for i in range(len(body)))
+    else:
+        pieces = [prefix[:limit], prefix[limit:] + left.encode()]
+        if right:
+            pieces.append(right.encode())
+    sizes = []
+
+    class Pipe:
+        async def read(self, n=-1):
+            assert 0 < n <= limit
+            sizes.append(n)
+            return pieces.pop(0) if pieces else b""
+
+    kept, code = await fliggy._read_stderr(Pipe(), fliggy.Access("mock+credential"))
+    print("reads", len(sizes), "max", max(sizes), "retained", len(kept), "code", code)
+    assert not pieces and not kept and code == expected
+
+
 async def test_flyai_m3_personal_timeout_reaps_all(monkeypatch):
     class Hanging(Process):
         def kill(self):
