@@ -523,13 +523,19 @@ def test_no_budget_for_incomplete_or_impossible_trip(reference_trip, fault):
     [
         (None, None, 2, 45, False),
         (None, None, 4, 54, False),
-        (None, None, 4, 55, True),
+        (None, None, 4, 55, False),
         (None, None, 4, 56, True),
         (40, None, 5, 34, False),
         (None, 40, 5, 34, False),
-        (40, None, 5, 35, True),
-        (None, 40, 5, 35, True),
+        (40, None, 5, 35, False),
+        (None, 40, 5, 35, False),
+        (40, None, 5, 36, True),
+        (None, 40, 5, 36, True),
+        (0, 0, 4, 54, False),
+        (0, 0, 4, 55, False),
+        (0, 0, 4, 56, True),
         (40, 40, 6, 14, False),
+        (40, 40, 6, 15, False),
         (40, 40, 6, 16, True),
     ],
 )
@@ -558,6 +564,10 @@ def test_phase_a_review_connection(sample, out_end, back_start, hour, minute, fe
     assert ("去程抵达与返程出发时间冲突" in c.excluded) is not feasible
     assert (c.budget.main_fen is not None) is feasible
     assert bool(report.budget_recommended_ids) is feasible
+    if not feasible:
+        assert c.group == "excluded" and not report.recommended_ids
+        assert "去程抵达与返程出发时间冲突" in c.budget.blocked
+        assert c.budget.low_fen is None
 
 
 @pytest.mark.parametrize("case,total", [("hotel", 272000), ("free", 0), ("unknown", None)])
@@ -657,3 +667,93 @@ def test_phase_a_review_baggage(sample, missing):
     assert [x.main_fen for x in b.lines if "托运" in x.label] == (
         [] if missing == "去程" else [10000]
     )
+
+
+@pytest.mark.parametrize("kind", ["rail", "earliest"])
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_final_review_stay_interval(sample, kind, delta):
+    from trip_copilot.engine.combine import _Builder
+
+    sample.query.rail_buffer_min = 0
+    sample.query.back_window = "00:00-23:59"
+    out, back = sample.transports
+    out.mode = back.mode = "rail"
+    out.seat = back.seat = "二等座"
+    back.depart_at = datetime(2027, 1, 10, 8, tzinfo=CN)
+    room = sample.stays[0]
+    room.hold_until = None
+    sample.transfers[1].minutes = 20
+    sample.transfers[2].minutes = None
+    boundary = back.depart_at + timedelta(minutes=delta)
+    out.arrive_at = boundary - timedelta(minutes=30)
+    if kind == "earliest":
+        out.arrive_at -= timedelta(minutes=60)
+        room.earliest = boundary
+    reason = (
+        "最早入住时间不早于返程动身时间" if kind == "earliest" else "去程抵达与返程出发时间冲突"
+    )
+    builder = _Builder(sample, NOW)
+    probe = builder._trial(builder._sale(out), builder._sale(back), builder._sale(room), None)
+    report = build_report(sample, NOW)
+    (c,) = report.combinations
+    print(
+        kind, boundary, c.id, c.excluded, c.group, c.budget.main_fen, report.budget_recommended_ids
+    )
+    assert c.hotel_at == out.arrive_at + timedelta(minutes=30)
+    assert c.back_minutes is None and builder._route("back1", "stay1", ()).journey.start_at is None
+    assert not report.recommended_ids
+    if delta < 0:
+        assert isinstance(probe, type(c)) and not c.excluded
+        assert c.budget.main_fen is not None and report.budget_recommended_ids == [c.id]
+    else:
+        assert probe == reason and reason in c.excluded and reason in c.budget.blocked
+        assert c.group == "excluded" and c.budget.main_fen is c.budget.low_fen is None
+        assert not report.budget_recommended_ids
+
+
+@pytest.mark.parametrize("case", ["estimated", "complete", "unknown", "expired", "refund"])
+def test_final_review_original_bill(sample, case):
+    from trip_copilot.engine.ranking import budget_picks
+
+    room = sample.stays[0]
+    room.quote.amount_fen = 0
+    for i, transfer in enumerate(sample.transfers):
+        transfer.estimated = i == 0 and case != "complete"
+    if case == "unknown":
+        room.quote.basis = "lead"
+    if case == "expired":
+        room.quote.expires_at = NOW
+    if case == "refund":
+        sample.query.refundable_only = True
+        room.refundable = None
+    report = build_report(sample, NOW)
+    (c,) = report.combinations
+    expected = [c.id] if case in ("estimated", "complete") else []
+    print(
+        "free stay",
+        case,
+        c.id,
+        c.group,
+        c.price_display_state,
+        c.total_fen,
+        c.estimated_fen,
+        c.budget.main_fen,
+        report.recommended_ids,
+        report.budget_recommended_ids,
+    )
+    assert c.budget.main_fen is None
+    if case == "unknown":
+        assert c.total_fen is None
+    else:
+        assert c.total_fen == sum(ch.amount_fen for ch in c.charges) == 272000
+        assert c.estimated_fen == (0 if case == "complete" else 3000)
+    if expected:
+        assert c.group == case and report.selected_id == c.id
+        assert c.price_display_state == ("estimated" if case == "estimated" else "verified")
+    assert report.recommended_ids == expected
+    assert report.budget_recommended_ids == expected
+    for low in (False, True):
+        assert budget_picks([c], 0.25, 400000, low=low) == expected
+        assert budget_picks([c], 0.25, 400000, low=low, verified_only=True) == (
+            expected if case == "complete" else []
+        )

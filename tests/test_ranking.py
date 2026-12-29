@@ -950,3 +950,195 @@ def test_phase_a_review_low_winner():
     print("two winners", report.selected_id, picks, report.recommended_ids)
     assert len(report.combinations) == 4000 and report.recommended_ids
     assert report.selected_id.endswith("|main") and picks[0].endswith("|low")
+
+
+def _score_interval(rows):
+    """Independent reference using only integer prices, travel minutes and stable IDs."""
+    low, high = min(x[1] for x in rows), max(x[1] for x in rows)
+    fast, slow = min(x[2] for x in rows), max(x[2] for x in rows)
+
+    def key(row):
+        cid, price, duration = row
+        score = 0.75 * (price - low) / (high - low or 1) + 0.25 * (duration - fast) / (
+            slow - fast or 1
+        )
+        return round(score, 12), price, duration, cid
+
+    best = min(rows, key=key)
+    cheap = min(rows, key=lambda x: (x[1], x[2], x[0]))
+    quick = min(rows, key=lambda x: (x[2], x[1], x[0]))
+    return (low, high, fast, slow), list(dict.fromkeys([best[0], cheap[0], quick[0]]))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_final_review_before_cap(reverse):
+    from trip_copilot.engine.ranking import budget_picks
+
+    s = many_offers()
+    s.query.time_weight = 0.25
+    s.query.budget_fen = 1000000
+    s.query.bags_kg = [0, 0]
+    s.transfers.clear()
+    outbound = [(20000, 190), (47000, 120), (85000, 100)] + [(90000, 188)] * 17
+    for i, t in enumerate(s.transports):
+        price, minutes = outbound[i] if i < 20 else (20000, 170)
+        t.mode = "flight"
+        t.quote.id = f"{t.direction}{i % 20:02}"
+        t.quote.basis, t.quote.amount_fen = "lead", price
+        t.arrive_at = t.depart_at + timedelta(minutes=minutes)
+    for i, h in enumerate(s.stays):
+        h.quote.id, h.quote.amount_fen = f"h{i:02}", 20000
+    s.bundles = [
+        Bundle(
+            quote=s.stays[-1].quote.model_copy(
+                update=dict(id="package", basis="lead", unit="group", amount_fen=900000)
+            ),
+            out_id="out19",
+            back_id="back19",
+            stay_id="h09",
+            stay_confirmed=True,
+            includes_transfers=["out_start", "out_end", "back_start", "back_end"],
+        )
+    ]
+    # Pre-cap oracle is the full Cartesian product and package. No builder or
+    # production ranker is used to compute the expected interval or IDs.
+    before = [
+        (f"out{i:02}|back{j:02}|h{k:02}|", 2 * price + 2 * 20000 + 2 * 20000 + 24000, minutes + 170)
+        for i, (price, minutes) in enumerate(outbound)
+        for j in range(20)
+        for k in range(10)
+    ]
+    before.append(("out19|back19|h09|package", 900000, 358))
+    interval, leaders = _score_interval(before)
+    assert len(before) == 4001 and interval == (144000, 900000, 270, 360)
+    assert leaders == [f"out{i:02}|back00|h00|" for i in (1, 0, 2)]
+    if reverse:
+        s.transports.reverse()
+        s.stays.reverse()
+    report = build_report(s, NOW)
+    assert len(report.combinations) == 4000
+    expected = {cid: (price, duration) for cid, price, duration in before}
+    results = []
+    for low in (False, True):
+        after = [
+            (c.id, c.budget.low_fen if low else c.budget.main_fen, c.budget.transport_minutes)
+            for c in report.combinations
+        ]
+        assert all(expected[cid] == (price, duration) for cid, price, duration in after)
+        actual, reference = _score_interval(after)
+        picks = budget_picks(report.combinations, 0.25, s.query.budget_fen, low=low)
+        print(
+            "cap",
+            reverse,
+            "low" if low else "main",
+            "before",
+            interval,
+            leaders,
+            "after",
+            actual,
+            picks,
+        )
+        results.append((actual, reference, picks))
+    assert results == [(interval, leaders, leaders)] * 2
+    assert report.budget_recommended_ids == leaders
+
+
+@pytest.mark.parametrize("group", ["pending", "complete", "estimated"])
+def test_final_review_scoped_ranges(group):
+    from trip_copilot.engine.ranking import budget_picks, protected_choices
+
+    sample = many_offers(1, 1)
+    original = build_report(sample, NOW).combinations[0]
+    rows = []
+    # name, main, low, transport minutes, door-to-door minutes
+    for name, main, low, transport, door in [
+        ("cheap", 100, 100, 230, 400),
+        ("fast", 350, 300, 100, 350),
+        ("high", 490, 420, 220, 380),
+        ("slow", 320, 300, 260, 410),
+        ("doorQuick", 340, 300, 200, 310),
+        ("doorSlow", 330, 300, 205, 440),
+        ("highLow", 650, 495, 210, 400),
+        ("slowLow", 630, 400, 280, 415),
+        ("outside", 800, 700, 400, 600),
+        ("highTie", 490, 420, 220, 380),
+    ]:
+        b = original.budget.model_copy(
+            update=dict(main_fen=main, low_fen=low, transport_minutes=transport)
+        )
+        rows.append(
+            original.model_copy(
+                update=dict(
+                    id=name,
+                    group=group,
+                    budget=b,
+                    total_fen=None if group == "pending" else main,
+                    out_minutes=door - 100,
+                    back_minutes=100,
+                )
+            )
+        )
+    for order in (rows, list(reversed(rows))):
+        keep = protected_choices(order, 0.25, 500)
+        print("filtered ranges", group, sorted(keep))
+        assert {"cheap", "fast", "high", "slow", "doorQuick", "doorSlow"} <= keep
+        if group == "pending":
+            assert {"highLow", "slowLow"} <= keep
+        remaining = [c for c in order if c.id in keep]
+        for low in (False, True):
+
+            def interval(items):
+                points = [
+                    (
+                        c.total_fen
+                        if c.total_fen is not None
+                        else (c.budget.low_fen if low else c.budget.main_fen),
+                        c.budget.transport_minutes,
+                        c.out_minutes + c.back_minutes,
+                    )
+                    for c in items
+                ]
+                return [
+                    (min(col), max(col))
+                    for col in zip(*(p for p in points if p[0] <= 500), strict=True)
+                ]
+
+            assert interval(remaining) == interval(rows)
+            assert budget_picks(remaining, 0.25, 500, low=low) == budget_picks(
+                rows, 0.25, 500, low=low
+            )
+            assert budget_picks(remaining, 0.25, 50, low=low) == ["cheap"]
+    assert protected_choices(rows, 0.25, 500) == protected_choices(rows[::-1], 0.25, 500)
+
+
+def test_final_review_missing_duration():
+    from trip_copilot.engine.ranking import budget_picks, protected_choices
+
+    original = build_report(many_offers(1, 1), NOW).combinations[0]
+    choices = []
+    for key, price, minutes in [
+        ("cheap", 100, 300),
+        ("unknown", 150, None),
+        ("quick", 200, 90),
+        ("costly", 500, 200),
+    ]:
+        b = original.budget.model_copy(
+            update=dict(main_fen=price, low_fen=price, transport_minutes=minutes)
+        )
+        choices.append(
+            original.model_copy(
+                update=dict(
+                    id=key,
+                    budget=b,
+                    group="pending",
+                    total_fen=None,
+                    out_minutes=None,
+                    back_minutes=None,
+                )
+            )
+        )
+    # Like the page, use price alone if not all times are known. A missing
+    # duration must survive truncation and must never count as a zero-minute trip.
+    assert budget_picks(choices, 0.95, 500) == ["cheap", "quick"]
+    assert "unknown" in protected_choices(choices, 0.95, 500)
+    assert budget_picks([choices[1]], 0.95, 500) == ["unknown"]

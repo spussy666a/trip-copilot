@@ -284,7 +284,7 @@
         const providers = Object.entries(data.provider_status);
         const enabled = providers.filter(([, p]) => p.status !== "disabled");
         const degraded = enabled.filter(([, p]) => !["ok", "cached"].includes(p.status)).length;
-        $("source-link").textContent = join(["已查 " + enabled.length, "受限 " + degraded,
+        $("source-link").textContent = join(["已启用 " + enabled.length, "受限 " + degraded,
             "未启用 " + (providers.length - enabled.length)]) + " ↓";
         const details = [];
         const unknown = new Set();
@@ -483,7 +483,7 @@
     }
     function riskNotes(c) {
         const m = meta.get(c);
-        const projection = m.original === "complete" ? null : c.budget;
+        const projection = ["complete", "estimated"].includes(m.original) ? null : c.budget;
         const warnings = [...new Set([...c.excluded, ...projection?.blocked || [], ...projection?.missing || [],
             ...c.missing, ...c.warnings, ...publicReasons(c)])];
         if (m.bundle?.differences.length && !warnings.some(t => t.includes("条件不同"))) {

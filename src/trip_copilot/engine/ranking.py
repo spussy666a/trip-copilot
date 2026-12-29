@@ -98,10 +98,10 @@ def recommend(combinations: list[Combination], weight: float) -> list[str]:
 
 
 def comparison_price(c: Combination, *, low=False) -> int | None:
-    """Verified amounts, including documented zero, do not need a reserve estimate."""
+    """Complete and estimated original bills are independent of reserve eligibility."""
     if c.excluded:
         return None
-    if c.group == "complete" and c.total_fen is not None:
+    if c.group in ("complete", "estimated") and c.total_fen is not None:
         return c.total_fen
     if c.budget is None or c.budget.main_fen is None:
         return None
@@ -118,24 +118,32 @@ def budget_picks(
     low=False,
     verified_only=False,
 ) -> list[str]:
-    """Keep the strict ranking untouched. Compare only within the selected scenario."""
-    candidates = [
-        c
-        for c in combinations
-        if (not verified_only or c.group == "complete") and comparison_price(c, low=low) is not None
-    ]
-    if not candidates:
-        return []
+    """Rank with the selected evidence and budget, using in-vehicle time by default."""
+    if verified_only:
+        combinations = [c for c in combinations if c.group == "complete"]
+    return _budget_rank(combinations, weight, limit, low=low)
+
+
+def _budget_rank(combinations, weight, limit, *, low=False, door=False, keep=None):
+    """Capture the exact scoring population's anchors when preparing the display cap."""
 
     def price(c):
         return comparison_price(c, low=low)
 
     def duration(c):
-        return c.budget.transport_minutes if c.budget else _duration(c)
+        if not door and c.budget is not None:
+            return c.budget.transport_minutes
+        if c.out_minutes is None or c.back_minutes is None:
+            return None
+        return _duration(c)
 
     def tie(c):
-        return len(c.warnings), price(c), duration(c), c.id
+        minutes = duration(c)
+        return len(c.warnings), price(c), minutes if minutes is not None else float("inf"), c.id
 
+    candidates = [c for c in combinations if price(c) is not None]
+    if not candidates:
+        return []
     if limit is not None:
         within = [c for c in candidates if price(c) <= limit]
         if not within:
@@ -147,37 +155,48 @@ def budget_picks(
         or candidates
     )
     cheap = min(candidates, key=lambda c: (price(c), tie(c)))
-    fast = min(candidates, key=lambda c: (duration(c), tie(c)))
-    spread = max(map(price, candidates)) - price(cheap) or 1
-    span = max(map(duration, candidates)) - duration(fast) or 1
+    high = min(candidates, key=lambda c: (-price(c), tie(c)))
+    timed = [c for c in candidates if duration(c) is not None]
+    fast = min(timed, key=lambda c: (duration(c), tie(c)), default=None)
+    slow = min(timed, key=lambda c: (-duration(c), tie(c)), default=None)
+    all_timed = len(timed) == len(candidates)
+    if keep is not None:
+        keep.update(c.id for c in (cheap, high, fast, slow) if c is not None)
+        if not all_timed:
+            # Like the browser, missing duration switches the whole pool to price only.
+            keep.add(min((c for c in candidates if duration(c) is None), key=tie).id)
+    spread = price(high) - price(cheap) or 1
+    span = (duration(slow) - duration(fast) or 1) if all_timed else None
 
     def score(c):
         cost = (price(c) - price(cheap)) / spread
-        time = (duration(c) - duration(fast)) / span
-        return int(((1 - weight) * cost + weight * time) * 1e12 + 0.5), tie(c)
+        value = cost
+        if all_timed:
+            time = (duration(c) - duration(fast)) / span
+            value = (1 - weight) * cost + weight * time
+        return int(value * 1e12 + 0.5), tie(c)
 
     best = min(candidates, key=score)
-    return list(dict.fromkeys([best.id, cheap.id, fast.id]))
+    return list(dict.fromkeys(c.id for c in (best, cheap, fast) if c is not None))
 
 
 def protected_choices(
     combinations: list[Combination], weight: float, limit: int | None
 ) -> set[str]:
-    """Keep the winning choices before truncation, including each scenario's closest fare."""
+    """Preserve each evidence level, including the fallback when stronger offers are over."""
     keep = set()
     for group in ("complete", "estimated", "pending"):
         eligible = [c for c in combinations if c.group == group]
         if not eligible:
             continue
-        # Compare within each evidence level. An in-budget strict offer must not
-        # erase the only reserve option, or vice versa when every fare is over.
-        keep.update(budget_picks(eligible, weight, limit))
-        if group == "pending":
-            keep.update(budget_picks(eligible, weight, limit, low=True))
-        else:
+        # Existing complete/estimated totals do not change between scenarios.
+        for low in (False, True) if group == "pending" else (False,):
+            for door in (False, True):
+                keep.update(_budget_rank(eligible, weight, limit, low=low, door=door, keep=keep))
+        if group != "pending":
+            # The original strict ranking is unfiltered and uses door-to-door time.
             ranked = rank_combinations(eligible, weight)
             keep.update(c.id for _, c in _strict_leaders(ranked))
-            # Preserve the range used to normalize strict scores after truncation.
             keep.add(max(eligible, key=lambda c: (c.total_fen, c.id)).id)
             keep.add(max(eligible, key=lambda c: (_duration(c), c.id)).id)
     return keep

@@ -120,17 +120,16 @@ function comparisonIndex(data) {
             m.time = scenario && !filters.door && b ? b.transport_minutes : m.door;
             m.price = c.total_fen;
             m.reserve = false;
-            // A verified total never depends on reserve pricing. Preserve the historical
-            // projection on expiry; groupOf excludes it from picks, filters and charts.
-            if (scenario && !data.legacy && b && m.original !== "complete") {
-                if (b.main_fen != null && !c.excluded.length && m.out && m.back && m.stay) {
-                    if (m.group === "pending") m.group = "budget";
+            // Only pending combinations need a reserve projection. The original bill
+            // remains authoritative for complete and estimated combinations.
+            if (scenario && !data.legacy && b && m.original === "pending") {
+                if (b.main_fen != null && m.out && m.back && m.stay) {
+                    m.group = "budget";
                     if (c.total_fen == null) {
                         m.reserve = true;
                         m.price = scenario === "low" ? b.low_fen : b.main_fen;
                     }
-                } else if (m.group !== "excluded") {
-                    m.group = "pending";
+                } else {
                     m.price = null;
                 }
             }

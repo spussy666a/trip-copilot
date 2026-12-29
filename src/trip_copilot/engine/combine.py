@@ -257,13 +257,11 @@ class _Builder:
     def _connection(self, stay_id, out, back):
         arrived, leaves = out.earliest_end, back.latest_start
         earliest = self.stays[stay_id].earliest if stay_id else None
-        # Equal bounds with a missing transfer are inconclusive. With both endpoints
-        # measured, the original strict rule still requires a positive stay.
-        measured = out.end_at is not None and back.start_at is not None
+        # Even the widest possible interval must leave positive time at the hotel.
         errors = []
-        if arrived > leaves or (arrived == leaves and measured):
+        if arrived >= leaves:
             errors.append("去程抵达与返程出发时间冲突")
-        if earliest and (earliest > leaves or (earliest == leaves and back.start_at)):
+        if earliest and earliest >= leaves:
             errors.append("最早入住时间不早于返程动身时间")
         return errors
 

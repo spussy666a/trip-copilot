@@ -9,7 +9,7 @@ import re
 import shlex
 import shutil
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -1043,6 +1043,16 @@ REVIEW_CASES = (
     "refund-package",
     "sources",
     "limited",
+    "rate-stop",
+    "offline",
+    "original-estimate",
+    "original-refund",
+    "bound-rail-before",
+    "bound-rail-equal",
+    "bound-rail-after",
+    "bound-flight-equal",
+    "bound-flight-open",
+    "bound-earliest",
 )
 
 
@@ -1101,7 +1111,35 @@ def review_page(case):
         s.transfers.clear()
         if case == "missing":
             s.transports[1].quote.baggage_included = False
-    if case in ("sources", "limited"):
+    if case.startswith("original-"):
+        room.quote.amount_fen = 0
+        s.transfers[0].estimated = True
+        room.quote.expires_at = datetime(2027, 1, 1, tzinfo=CN)
+        if case == "original-refund":
+            s.query.refundable_only = True
+            room.refundable = None
+    if case.startswith("bound-"):
+        s.query.back_window = "00:00-23:59"
+        room.hold_until = None
+        out, back = s.transports
+        s.transfers[2].minutes = None
+        if case.startswith("bound-rail"):
+            out.mode = back.mode = "rail"
+            out.seat = back.seat = "二等座"
+            s.query.rail_buffer_min = 0
+            s.transfers[1].minutes = 20
+            back.depart_at = datetime(2027, 1, 10, 8, tzinfo=CN)
+            delta = {"before": -1, "equal": 0, "after": 1}[case.split("-")[-1]]
+            out.arrive_at = back.depart_at + timedelta(minutes=delta - 30)
+        else:
+            s.transfers[1].minutes = None
+            out.arrive_at = datetime(2027, 1, 10, 2, 25, tzinfo=CN)
+            back.depart_at = datetime(
+                2027, 1, 10, 4, 55 if case == "bound-flight-equal" else 56, tzinfo=CN
+            )
+            if case == "bound-earliest":
+                room.earliest = datetime(2027, 1, 10, 2, 56, tzinfo=CN)
+    if case in ("sources", "limited", "rate-stop", "offline"):
         names = ["flight.out", "flight.back", "rail.out", "rail.back", "hotel"]
         s.provider_status = {
             "fliggy." + name: ProviderStatus(status="ok", calls=1) for name in names
@@ -1110,6 +1148,15 @@ def review_page(case):
             s.provider_status[name] = ProviderStatus(status="disabled")
         if case == "limited":
             s.provider_status["fliggy.rail.back"].status = "limited"
+        if case in ("rate-stop", "offline"):
+            for index, name in enumerate(names):
+                started = int(case == "rate-stop" and index == 0)
+                s.provider_status["fliggy." + name] = ProviderStatus(
+                    status="limited" if case == "rate-stop" else "cache_miss",
+                    calls=started,
+                    attempts=started,
+                    reason="HTTP 429" if started else "未尝试",
+                )
     return build_report(s, now)
 
 
@@ -1123,10 +1170,11 @@ const fs=require("node:fs"),path=require("node:path"),{pathToFileURL}=require("n
 const {chromium}=require("playwright-core"),dir=process.argv[1];
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROME_PATH,
-    args:["--disable-background-networking","--disable-sync","--no-first-run"]});
+    args:["--disable-background-networking","--disable-sync","--no-first-run","--disable-gpu"]});
  const results={};
  try {
  for (const name of process.argv.slice(2)) {
+   console.log("offline Edge",name);
    const page=await browser.newPage({offline:true, serviceWorkers:"block",
      permissions:["clipboard-read","clipboard-write"],viewport:{width:1440,height:900}});
    const errors=[], records=results[name]={errors};
@@ -1152,6 +1200,7 @@ const {chromium}=require("playwright-core"),dir=process.argv[1];
          total:txt("#total"), balance:txt("#balance"), headline:txt("#headline"),
          summary:txt("#evidence")+" "+txt("#subtotal")+" "+txt("#assumptions"),
          bill:txt("#bill-sum"),charges:txt("#charges"),source:txt("#source-link"),
+         sourceDetail:$("#source-link").title,risk:txt("#risk"),visible:!!$("#total").getClientRects().length,
          strict:$("#strict").checked,within:$("#within").getAttribute("aria-pressed"),
          possible:+txt("[data-budget=possible] b"), refund:$("#refundable").checked,
          locked:$("#lock-stay")?.getAttribute("aria-pressed"),
@@ -1166,8 +1215,18 @@ const {chromium}=require("playwright-core"),dir=process.argv[1];
      if(shot)await page.screenshot({fullPage:true,path:path.join(dir,"review-"+name+"-"+key+".png")});
    };
    try {
-     await snap("open",["expired","bags","missing"].includes(name),
-        ["mixed","expired","sources","refund-conflict","tax","free"].includes(name));
+     await snap("open",["expired","bags","missing","original-estimate"].includes(name),
+        name.startsWith("bound-") || ["mixed","expired","sources","refund-conflict","tax","free",
+          "original-estimate","rate-stop","offline"].includes(name));
+     if(name.startsWith("original-")||name.startsWith("bound-")){
+        await page.selectOption("#scenario","low");await snap("low");
+        await page.check("#strict");await snap("strict",false,name==="original-estimate");
+        if(name==="original-estimate"){
+          await page.uncheck("#strict");
+          await page.evaluate(()=>{Date.now=()=>Date.parse("2027-01-02");document.dispatchEvent(new Event("visibilitychange"))});
+          await snap("after");
+        }
+     }
      if(["hotel","free","unknown","over"].includes(name)){
         await page.check("#strict");await snap("strict",name!=="over");
         if(name==="over"){
@@ -1261,6 +1320,41 @@ def test_phase_a_review_dom(review_dom, case):
             else:
                 assert "返程票额外托运费用未覆盖" in text
         assert "去程票托运行李" in first["clip"] and "¥100" in first["clip"]
+    elif case.startswith("bound-"):
+        feasible = case in ("bound-rail-before", "bound-flight-open")
+        for state in (first, r["low"]):
+            assert bool(state["rec"]) == feasible and state["points"] == int(feasible)
+            if feasible:
+                assert state["rec"] == state["id"] == state["chart"]
+            else:
+                reason = (
+                    "最早入住时间不早于返程动身时间"
+                    if case == "bound-earliest"
+                    else "去程抵达与返程出发时间冲突"
+                )
+                assert state["group"] == "excluded" and reason in state["risk"]
+        assert not r["strict"]["rec"] and not r["strict"]["points"]
+    elif case.startswith("original-"):
+        assert not r["strict"]["rec"] and not r["strict"]["points"] and not r["strict"]["visible"]
+        for state in (first, r["low"]):
+            if case == "original-refund":
+                assert state["refund"] and not state["rec"] and not state["points"]
+            else:
+                assert state["total"] == "¥2,720" and state["group"] == "estimated"
+                assert state["rec"] == state["id"] == state["chart"] == "out1|back1|stay1|"
+                assert "预计总额 ¥2,720" in state["bill"] and "正价" not in state["risk"]
+        if case == "original-estimate":
+            assert "预计总额 ¥2,720" in first["clip"] and "正价" not in first["clip"]
+            assert (
+                r["after"]["group"] == "expired"
+                and not r["after"]["rec"]
+                and not r["after"]["points"]
+            )
     else:
-        assert "已查 5" in first["source"] and "未启用 3" in first["source"]
-        assert ("受限 1" if case == "limited" else "受限 0") in first["source"]
+        degraded = {"sources": 0, "limited": 1, "rate-stop": 5, "offline": 5}[case]
+        assert "已启用 5" in first["source"] and "未启用 3" in first["source"]
+        assert f"受限 {degraded}" in first["source"] and "已查" not in first["source"]
+        if case in ("rate-stop", "offline"):
+            starts = int(case == "rate-stop")
+            assert first["sourceDetail"].count("尝试 1 次，实际启动飞猪 CLI 1 次") == starts
+            assert first["sourceDetail"].count("尝试 0 次，实际启动飞猪 CLI 0 次") == 5 - starts
