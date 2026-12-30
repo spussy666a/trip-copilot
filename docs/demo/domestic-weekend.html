@@ -1,0 +1,1109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'sha256-jXNH7GYlKxk160kyUWxYLHHRj0HexNQDxkstmsNXXyA='">
+<title>Trip Copilot · 行程工作台</title>
+<style>:root {
+    color-scheme: light;
+    --ink: #142d3a;
+    --muted: #536975;
+    --green: #006858;
+    --line: #dce6e5;
+    --pale: #edf7f2;
+    --warm: #9a4c06;
+    --radius: 19px;
+}
+* {box-sizing: border-box}
+[hidden] {display: none !important}
+body {
+    margin: 0;
+    font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-variant-numeric: tabular-nums;
+    background: #f3f6f5;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+h1, h2, p {margin: 0}
+h1 {font-size: clamp(28px, 3vw, 38px); line-height: 1.35; letter-spacing: -.04em}
+h2 {font-size: 18px; letter-spacing: .01em}
+small, .hint, .notice, .stamp {font-size: 13px; color: var(--muted)}
+a, summary {color: var(--green); text-decoration: none; font-weight: 600; cursor: pointer}
+a:hover, summary:hover {text-decoration: underline}
+button, select, textarea, input {font: inherit; color: inherit; accent-color: var(--green)}
+button, select {
+    border: 1px solid #cddeda;
+    background: white;
+    border-radius: 9px;
+    cursor: pointer;
+    min-height: 34px;
+    padding: 5px 11px;
+    font-size: 13px;
+}
+button {color: var(--green); font-weight: 600}
+button:not(:disabled):hover, select:not(:disabled):hover {border-color: var(--green); background: var(--pale)}
+button[aria-pressed=true], button.primary {background: var(--green); border-color: var(--green); color: white}
+button.primary {display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 17px; border-radius: 12px}
+button[aria-pressed=true]:not(:disabled):hover, button.primary:hover {background: #004f43}
+button.quiet {border-color: transparent; padding-inline: 6px}
+button:disabled {cursor: default; opacity: .55}
+input[type=checkbox] {margin: 0; width: 16px; height: 16px; cursor: pointer}
+input[type=range] {cursor: pointer; min-width: 0; width: 100%; margin: 0}
+:focus-visible {outline: 3px solid #4299e0; outline-offset: 3px}
+section, details {scroll-margin-top: 86px}
+details {font-size: 13px; color: var(--muted)}
+details[open] > summary {margin-bottom: 8px}
+.shell {max-width: 1280px; padding-inline: clamp(16px, 4vw, 50px); margin: 0 auto}
+header {position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid var(--line)}
+.bar, .brand, .intro, .heading, .ribbon, .range, footer, #page, .filters, label, .badges {
+    display: flex; align-items: center; gap: 10px;
+}
+.bar {min-height: 70px; gap: 18px}
+.brand {font-size: 20px; font-weight: 750; letter-spacing: -.04em}
+.spacer {flex: 1}
+.tag {
+    display: inline-flex; align-items: center; background: #ddf4e9; color: #006151;
+    font-size: 12px; line-height: 1.6; font-weight: 600; padding: 3px 9px; border-radius: 7px;
+}
+.tag.warn, #mode {background: #fff1d9; color: var(--warm)}
+.tag.blue {background: #e0edff; color: #214b99}
+.intro, .heading, .ribbon, footer {justify-content: space-between}
+.intro {padding-top: 24px; align-items: end}
+.intro p {color: var(--muted); margin-top: 5px; font-size: 15px}
+.stamp {text-align: right}
+.conditions {margin: 7px 0 18px}
+.grid-lines {display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 6px}
+#current {border-radius: var(--radius); overflow: hidden; color: #fff; box-shadow: 0 7px 18px #153b3c12}
+.hero {
+    display: grid; grid-template-columns: 1.25fr 1fr 1.1fr 1fr;
+    background: radial-gradient(ellipse at 100% 140%, #166655, transparent 68%), #103340;
+    padding: 28px 10px; row-gap: 22px;
+}
+.hero > div {
+    display: flex; flex-direction: column; justify-content: space-between; gap: 5px;
+    padding: 0 clamp(14px, 2vw, 30px); color: #b8d5d7; font-size: 13px;
+}
+.hero > div + div {border-left: 1px solid #ffffff2b}
+.hero-head {color: #efffff; font-size: 14px}
+.hero-head span {margin-left: 5px; font-size: 12px; color: #c1dcd9}
+.total, .hero strong {font-weight: 650; font-size: clamp(20px, 2vw, 28px); line-height: 1.35; color: #fff}
+.total {font-size: clamp(34px, 3.4vw, 50px); font-weight: 700; letter-spacing: -.035em; color: #d0ffb7}
+.hero strong.over {color: #ffd290}
+#arrival {font-size: 17px; line-height: 1.85; color: white; white-space: pre-wrap}
+.ribbon {padding: 12px 28px; background: #072b36; color: #d5e8e7; font-size: 13px}
+.ribbon a {color: #c5f5b6; flex-shrink: 0}
+#current:is([data-group=expired], [data-group=excluded]) .ribbon {background: #73372a; color: white}
+.notice {margin: 10px 0 4px}
+#issues {margin-bottom: 15px}
+#issues details[open] {padding: 14px 18px; border-left: 3px solid #f1bf6c; background: #fffaf1}
+.panel {
+    padding: clamp(16px, 2vw, 24px); background: white; border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: 0 3px 9px #14333403;
+}
+#controls {display: flex; align-items: center; gap: 22px; margin: 16px 0; padding-block: 16px}
+.weights {flex: 1; min-width: 190px}
+.weights label {display: inline; font-weight: bold}
+#weight-value {float: right; font-size: 13px; color: var(--green)}
+.range {margin-top: 4px; font-size: 13px; color: var(--muted); white-space: nowrap}
+.filters {gap: 12px; flex-wrap: wrap; font-size: 13px}
+.filters label {gap: 6px; cursor: pointer}
+.layout {display: grid; grid-template-columns: 1.04fr 1fr; align-items: start; gap: 18px}
+.column {display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0,1fr)}
+.layout > .column:has(#itinerary[hidden]) {display: none}
+.heading {flex-wrap: wrap}
+.panel > .heading + .hint {margin-top: 5px}
+.panel > details {margin-top: 14px}
+.segment, .offer {padding: 16px 0; border-top: 1px solid var(--line); margin-top: 12px}
+.segment + .segment, .offer + .offer {margin-top: 0}
+.segment > .heading b {font-size: 15px; display: flex; gap: 10px; align-items: center}
+.segment > .heading b::before {content: ""; width: 10px; height: 10px; border-radius: 50%; border: 3px solid #0a8974}
+[data-part=back] > .heading b::before {border-color: #437ea9}
+[data-part=stay] > .heading b::before {border-radius: 4px; border-color: #bf8234}
+.segment select {
+    display: block; width: 100%; margin: 9px 0 6px; border-radius: 10px; padding: 10px;
+    font-size: 14px; font-weight: 600; text-overflow: ellipsis; color: var(--ink); background: #f6f9f9;
+}
+.segment select:disabled {opacity: 1; cursor: default; -webkit-text-fill-color: var(--ink)}
+.segment .hint, .candidate .hint {margin-top: 3px}
+.station {font-weight: 600; margin: 6px 0; color: #214c65}
+.line-price {display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--green); margin: 5px 0; font-size: 13px}
+.line-price span {color: var(--muted)}
+.alert {background: #fff5e3; padding: 13px 16px; border-radius: 12px; color: #84400e}
+.alert.ok {background: var(--pale); color: var(--green)}
+.alert.danger {background: #fff0ed; color: #a2311a}
+.alert button {margin: 4px}
+#conflict, #diagnosis {margin: 12px 0}
+.reason, .caution {font-size: 13px; margin-top: 4px}
+.caution {color: var(--warm)}
+.charge, #bill-sum {display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 12px; padding: 12px 0; border-bottom: 1px solid var(--line)}
+.charge .hint {grid-column: 1 / -1; font-size: 12px}
+.charge .tag {margin-left: 8px; padding: 1px 6px}
+#bill-sum {color: var(--green); align-items: center; border: none; font-size: 16px}
+#links a {display: inline-block; margin: 6px 12px 0 0}
+textarea {width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px; resize: vertical}
+.candidate {border-radius: 13px; border: 1px solid var(--line); padding: 14px 16px; margin-top: 12px}
+.candidate.chosen {border-color: #2e9a81; background: #f3fbf7; box-shadow: inset 0 0 0 1px #2e9a81}
+.candidate > b {display: block; margin: 6px 0 2px}
+.badges {gap: 4px; flex-wrap: wrap}
+.price {color: #125848; font-size: 15px}
+.foot {margin-top: 8px}
+.foot button:disabled {background: transparent; color: var(--green); opacity: 1; border-color: transparent}
+#scatter {display: block; width: 100%; height: 238px; cursor: crosshair; margin-top: 8px}
+#legend {display: flex; justify-content: center; color: #34647a; font-size: 12px; gap: 12px; flex-wrap: wrap}
+#legend span:nth-child(4) {color: #184cba}
+#legend span:last-child {color: var(--green)}
+#frontier {margin-top: 8px}
+.tabs, #page {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px}
+.tabs button {font-size: 12px; padding: 4px 8px}
+#page {justify-content: center; gap: 12px}
+#sources {margin-top: 18px}
+.source {display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 12px 0}
+.source .hint {flex: 1; min-width: 150px}
+footer {padding: 26px 0; font-size: 13px; color: var(--muted)}
+#toast {position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%); padding: 12px 22px; border-radius: 12px; color: white; background: #103340}
+@media(max-width: 1050px) {
+    #controls {flex-wrap: wrap; gap: 10px}
+    .weights {flex-basis: 100%}
+    .hero {grid-template-columns: 1fr 1fr}
+    .hero > div:nth-child(3) {border: none}
+}
+@media(max-width: 800px) {
+    .layout {grid-template-columns: minmax(0,1fr)}
+    .column {display: contents}
+    #itinerary {order: 1}
+    #plot {order: 2}
+    #options {order: 3}
+    #bill {order: 4}
+    #share {order: 5}
+    .bar {gap: 8px; min-height: 62px}
+    .brand {font-size: 16px; gap: 6px}
+    .brand svg {width: 30px}
+    .intro {align-items: start; flex-direction: column; gap: 4px}
+    .stamp {text-align: left; font-size: 12px}
+    .stamp br {display: none}
+    .stamp span {margin-right: 8px}
+    #source-link {display: none}
+    .hero {padding: 18px 2px}
+    .hero > div {font-size: 12px; gap: 4px}
+    .hero-head span {margin: 0; display: block}
+    .ribbon {padding-inline: 16px}
+    #arrival {font-size: 14px}
+    #controls {margin: 12px 0}
+}
+@media(max-width: 510px) {
+    .shell {padding-inline: 12px}
+    .bar {min-height: 54px; gap: 6px}
+    #mode {font-size: 11px; padding: 3px 6px}
+    .brand {font-size: 14px}
+    button.primary {padding: 6px 9px; min-height: 34px; font-size: 12px}
+    button.primary svg {display: none}
+    .filters {gap: 10px}
+    .filters select {padding-inline: 5px}
+    .hero > div {padding-inline: 10px}
+    .hero strong {font-size: 18px}
+    .total {font-size: 30px}
+    #arrival {font-size: 12px}
+    .layout {gap: 12px}
+    .candidate {padding: 12px}
+    #bill-sum {grid-template-columns: minmax(0,1fr)}
+}
+@media print {
+    header {position: static}
+    button, #controls, #options, #plot, #copy, #source-link {display: none !important}
+    .hero, .ribbon {print-color-adjust: exact}
+    body {background: white}
+    .layout {display: block}
+    .segment, .candidate, .charge {break-inside: avoid}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="shell bar">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#006858"/><path d="M7 18 33 7l-8 26-6-10Z" fill="#d8fcba"/><path d="m19 23 14-16-18 13 1 9Z" fill="#61c9a0"/></svg>
+      Trip Copilot
+    </div>
+    <span id="mode" class="tag"></span>
+    <div class="spacer"></div>
+    <a href="#sources" id="source-link"></a>
+    <button id="copy" class="primary">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1"/></svg>
+      复制核对清单
+    </button>
+  </div>
+</header>
+<main class="shell">
+  <noscript>请允许本地 JavaScript 运行以查看和比较行程。工作台不会自动联网。</noscript>
+  <section class="intro">
+    <div><h1 id="route">行程工作台</h1><p id="trip"></p></div>
+    <div class="stamp"><span id="generated"></span><br>北京时间 UTC+8 · 仅本次已查结果</div>
+  </section>
+  <details class="conditions">
+    <summary id="query-summary">查看出行条件</summary>
+    <div id="query" class="grid-lines"></div>
+  </details>
+  <div id="diagnosis" role="status" hidden></div>
+  <section id="current" aria-label="当前选择">
+    <div class="hero">
+      <div>
+        <div class="hero-head">当前选择 <span id="evidence"></span></div>
+        <div id="total" class="total"></div>
+        <div id="subtotal"></div>
+      </div>
+      <div>
+        <div class="hero-head" id="budget-label"></div>
+        <strong id="balance"></strong>
+        <div id="delta"></div>
+      </div>
+      <div>
+        <div class="hero-head">预计门到门 <span id="duration-label"></span></div>
+        <strong id="duration"></strong>
+        <div id="ticket-time"></div>
+      </div>
+      <div>
+        <div class="hero-head">预计抵达</div>
+        <div id="arrival"></div>
+      </div>
+    </div>
+    <div class="ribbon"><span id="fresh"></span><a href="#bill">查看账单 ↓</a></div>
+  </section>
+  <div class="notice">
+    <span id="as-of"></span>
+    价格和余量会变动。请在供应商页面核对当时的报价、库存与退改条款。
+  </div>
+  <div id="issues"></div>
+  <section id="controls" class="panel">
+    <div class="weights">
+      <label for="weight">推荐偏好</label><output id="weight-value" for="weight"></output>
+      <div class="range"><span>省钱</span><input type="range" id="weight" min="0" max="1" step="0.01"><span>省时</span></div>
+    </div>
+    <div class="filters">
+      <label>去程 <select id="filter-out"><option value="">全部方式</option><option value="flight">飞机</option><option value="rail">高铁</option></select></label>
+      <label>返程 <select id="filter-back"><option value="">全部方式</option><option value="flight">飞机</option><option value="rail">高铁</option></select></label>
+      <label><input type="checkbox" id="within">预算内</label>
+      <label><input type="checkbox" id="refundable">可取消</label>
+      <label title="排除 23:00 至次日 06:00 前抵达或跨日到站的班次"><input type="checkbox" id="daytime">避开晚到</label>
+      <button id="reset" class="quiet">清除筛选</button>
+    </div>
+  </section>
+  <div id="conflict" class="alert" role="status" hidden></div>
+  <div class="layout">
+    <div class="column">
+      <section class="panel" id="itinerary">
+        <div class="heading"><h2>我的行程</h2><button class="quiet" id="unlock">全部解锁</button></div>
+        <p class="hint">锁定只固定选择，不占库存、不锁价。筛选或拖动滑块会保留当前选择。</p>
+        <div id="segments"></div>
+        <div id="risk"></div>
+      </section>
+      <section class="panel" id="bill">
+        <div class="heading"><h2>费用明细</h2><small>全团 · 人民币</small></div>
+        <div id="charges"></div>
+        <div id="bill-sum"></div>
+        <p class="hint">只计交通、行李、住宿与接驳。餐饮、景点和购物另计。</p>
+      </section>
+      <section class="panel" id="share">
+        <div class="heading"><h2>出发前核对</h2><button id="copy-again" class="quiet">复制清单</button></div>
+        <p class="hint">按清单自行搜索。打开供应商网站需联网，请重新确认价格、余量和退改条款。</p>
+        <div id="links"></div>
+        <details id="check-details"><summary>展开核对清单</summary><textarea id="checklist" readonly aria-label="核对清单" rows="14"></textarea></details>
+      </section>
+    </div>
+    <div class="column" id="comparison">
+      <section class="panel">
+        <div class="heading"><h2>本次推荐</h2><small id="recommend-label"></small></div>
+        <div id="recommendations"></div>
+        <details><summary>推荐依据</summary>
+          <p>优先比较完整报价，其次是预计总额。只在同一组内对全团费用、去返门到门耗时分别归一化，再按偏好加权。相同时依次看风险提示数、金额、耗时和方案编号。缺项、硬冲突和过期方案不参与排名。</p>
+        </details>
+      </section>
+      <section class="panel" id="plot">
+        <div class="heading"><h2>费用与时间</h2><small id="plot-label"></small></div>
+        <canvas id="scatter" aria-label="横轴为往返门到门分钟，纵轴为全团费用。可点击散点，或使用下方列表选择。" role="img"></canvas>
+        <div id="legend"><span>● 飞机</span><span>■ 高铁</span><span>◆ 混搭</span><span>◎ 当前</span><span>★ 综合推荐</span></div>
+        <p id="frontier" class="hint"></p>
+      </section>
+      <section class="panel" id="options">
+        <div class="heading"><h2>全部方案</h2><small id="count"></small></div>
+        <div id="tabs" class="tabs" role="group" aria-label="按证据和可行性查看"></div>
+        <div id="candidates"></div>
+        <div id="page"><button id="prev">上一页</button><span id="page-number"></span><button id="next">下一页</button></div>
+        <details id="coverage"><summary>查看机铁搭配及缺失原因</summary><div id="coverage-lines"></div></details>
+      </section>
+    </div>
+  </div>
+  <section class="panel" id="sources">
+    <div class="heading"><h2>数据来源</h2><small id="source-time"></small></div>
+    <div id="provider-status"></div>
+    <details id="raw-options"><summary>查看单项候选与余量</summary><div id="offers"></div></details>
+  </section>
+  <footer><b>Trip Copilot</b><span>离线快照 · 不自动联网 · 不代订</span></footer>
+</main>
+<div id="toast" role="status" hidden></div>
+<script type="application/json" id="trip-data">{"schema_version":2,"query":{"origin":"上海","destination":"成都","depart":"2027-01-08","return_date":"2027-01-10","checkin":"2027-01-08","checkout":"2027-01-10","timezone":"Asia/Shanghai","currency":"CNY","adults":2,"rooms":1,"occupancy":[2],"bags_kg":[20,0],"hotel_area":"春熙路","room_type":"","out_window":"18:00-23:59","back_window":"18:00-23:59","arrive_by":null,"hotel_by":null,"budget_fen":400000,"hard_budget":false,"refundable_only":false,"modes":["flight","rail"],"time_weight":0.5,"flight_buffer_min":120,"rail_buffer_min":40,"flight_exit_min":30,"rail_exit_min":10},"demo":true,"legacy":false,"transports":[{"quote":{"id":"out1","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"person","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":false,"terms":"出发前可退改，需核对费用","reference":"650.00 CNY"},"direction":"out","mode":"flight","code":"TC101","origin":"上海虹桥","destination":"成都双流","depart_at":"2027-01-08T18:50:00+08:00","arrive_at":"2027-01-08T22:00:00+08:00","seat":"经济舱","included_kg":null,"separate":true},{"quote":{"id":"back1","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"person","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":true,"terms":"出发前可退改，需核对费用","reference":"600.00 CNY"},"direction":"back","mode":"flight","code":"TC102","origin":"成都双流","destination":"上海虹桥","depart_at":"2027-01-10T18:40:00+08:00","arrive_at":"2027-01-10T21:30:00+08:00","seat":"经济舱","included_kg":null,"separate":true},{"quote":{"id":"out2","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"person","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":false,"terms":"出发前可退改，需核对费用","reference":"425.00 CNY"},"direction":"out","mode":"rail","code":"G演示01","origin":"上海虹桥","destination":"成都东","depart_at":"2027-01-08T18:10:00+08:00","arrive_at":"2027-01-09T04:00:00+08:00","seat":"二等座","included_kg":null,"separate":true},{"quote":{"id":"back2","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"person","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":true,"terms":"出发前可退改，需核对费用","reference":"420.00 CNY"},"direction":"back","mode":"rail","code":"G演示02","origin":"成都东","destination":"上海虹桥","depart_at":"2027-01-10T18:20:00+08:00","arrive_at":"2027-01-11T04:20:00+08:00","seat":"二等座","included_kg":null,"separate":true},{"quote":{"id":"out3","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"person","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":false,"terms":"出发前可退改，需核对费用","reference":"520.00 CNY"},"direction":"out","mode":"flight","code":"TC203","origin":"上海虹桥","destination":"成都双流","depart_at":"2027-01-08T21:45:00+08:00","arrive_at":"2027-01-09T01:15:00+08:00","seat":"经济舱","included_kg":null,"separate":true},{"quote":{"id":"back3","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"person","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":true,"terms":"出发前可退改，需核对费用","reference":"490.00 CNY"},"direction":"back","mode":"flight","code":"TC212","origin":"成都双流","destination":"上海虹桥","depart_at":"2027-01-10T21:25:00+08:00","arrive_at":"2027-01-11T00:18:00+08:00","seat":"经济舱","included_kg":null,"separate":true}],"stays":[{"quote":{"id":"stay1","source":"演示住宿","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"room_night","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":1,"nights":2,"baggage_included":true,"terms":"前一天 18:00 前可免费取消","reference":"400.00 CNY"},"hotel":"春熙路·青禾旅店","room":"街景大床房","plan":"双早灵活价","checkin":"2027-01-08","checkout":"2027-01-10","capacity":2,"bed":"1.8 米大床","window":"外窗","breakfasts":2,"refundable":true,"cancel_by":"2027-01-07T18:00:00+08:00","confirmed":true,"earliest":null,"hold_until":"2027-01-09T04:00:00+08:00","desk_24h":true,"separate":true},{"quote":{"id":"stay2","source":"演示住宿","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"room_night","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":1,"nights":2,"baggage_included":true,"terms":"不可取消","reference":"330.00 CNY"},"hotel":"春熙路·巷里别院","room":"庭院双床房","plan":"特惠无早","checkin":"2027-01-08","checkout":"2027-01-10","capacity":2,"bed":"双床","window":"外窗","breakfasts":0,"refundable":false,"cancel_by":null,"confirmed":true,"earliest":null,"hold_until":"2027-01-08T22:30:00+08:00","desk_24h":false,"separate":true},{"quote":{"id":"stay3","source":"演示住宿","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"room_night","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":1,"nights":2,"baggage_included":true,"terms":"前一天 18:00 前可免费取消","reference":"720.00 CNY"},"hotel":"春熙路·栖里","room":"套房","plan":"双早含延迟退房","checkin":"2027-01-08","checkout":"2027-01-10","capacity":2,"bed":"1.8 米大床","window":"外窗","breakfasts":2,"refundable":true,"cancel_by":"2027-01-07T18:00:00+08:00","confirmed":true,"earliest":null,"hold_until":"2027-01-09T04:00:00+08:00","desk_24h":true,"separate":true}],"transfers":[{"slot":"out_start","transport_id":null,"stay_id":null,"minutes":35,"unit":"car","cars":1,"estimated":true,"source":"样例估算","observed_at":null},{"slot":"out_end","transport_id":null,"stay_id":null,"minutes":40,"unit":"car","cars":1,"estimated":true,"source":"样例估算","observed_at":null},{"slot":"back_start","transport_id":null,"stay_id":null,"minutes":40,"unit":"car","cars":1,"estimated":true,"source":"样例估算","observed_at":null},{"slot":"back_end","transport_id":null,"stay_id":null,"minutes":35,"unit":"car","cars":1,"estimated":true,"source":"样例估算","observed_at":null}],"bundles":[{"quote":{"id":"through","source":"演示票务","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"group","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":null,"nights":null,"baggage_included":false,"terms":"出发前可退改，需核对费用","reference":"2500.00 CNY"},"out_id":"out1","back_id":"back1","stay_id":null,"stay_confirmed":null,"includes_transfers":[],"differences":[]},{"quote":{"id":"package","source":"手填整包示例","observed_at":"2026-12-21T09:00:00+08:00","expires_at":null,"unit":"group","basis":"known","tax_included":true,"available":4,"adults":2,"rooms":1,"nights":2,"baggage_included":true,"terms":"不可退，无早餐","reference":"3100.00 CNY"},"out_id":"out1","back_id":"back1","stay_id":"stay2","stay_confirmed":true,"includes_transfers":[],"differences":["整包不含早、不可退，请按同一计划核对"]}],"provider_status":{"demo":{"status":"ok","reason":"合成示例，非实际库存","observed_at":null,"retry_at":null,"missing_fields":[],"calls":0}},"generated_at":"2026-12-23T10:00:00+08:00","recommended_ids":["out3|back3|stay1|","out3|back2|stay1|","out1|back1|stay1|"],"issues":[],"selected_id":"out3|back3|stay1|","charge_catalog":[{"label":"去程票","amount_fen":104000,"estimated":false,"detail":"520.00 元 × 2 人 · 含税 · out3 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"去程票托运行李","amount_fen":10000,"estimated":false,"detail":"全团加价，计 1 次 · out3 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"返程票","amount_fen":98000,"estimated":false,"detail":"490.00 元 × 2 人 · 含税 · back3 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"住宿","amount_fen":80000,"estimated":false,"detail":"400.00 元 × 1 间 × 2 晚 · 含税 · stay1 · 2026-12-21T09:00:00+08:00","source":"演示住宿"},{"label":"去程到站接驳","amount_fen":3000,"estimated":true,"detail":"30.00 元 × 1 车 · 未提供采集时间","source":"样例估算"},{"label":"去程到店接驳","amount_fen":3000,"estimated":true,"detail":"30.00 元 × 1 车 · 未提供采集时间","source":"样例估算"},{"label":"返程到站接驳","amount_fen":3000,"estimated":true,"detail":"30.00 元 × 1 车 · 未提供采集时间","source":"样例估算"},{"label":"返程回家接驳","amount_fen":3000,"estimated":true,"detail":"30.00 元 × 1 车 · 未提供采集时间","source":"样例估算"},{"label":"去程票","amount_fen":130000,"estimated":false,"detail":"650.00 元 × 2 人 · 含税 · out1 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"去程票托运行李","amount_fen":10000,"estimated":false,"detail":"全团加价，计 1 次 · out1 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"返程票","amount_fen":120000,"estimated":false,"detail":"600.00 元 × 2 人 · 含税 · back1 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"往返联票","amount_fen":250000,"estimated":false,"detail":"2500.00 元 × 全团 2 人，计 1 次 · 含税 · through · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"往返联票托运行李","amount_fen":10000,"estimated":false,"detail":"全团加价，计 1 次 · through · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"住宿","amount_fen":144000,"estimated":false,"detail":"720.00 元 × 1 间 × 2 晚 · 含税 · stay3 · 2026-12-21T09:00:00+08:00","source":"演示住宿"},{"label":"返程票","amount_fen":84000,"estimated":false,"detail":"420.00 元 × 2 人 · 含税 · back2 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"住宿","amount_fen":66000,"estimated":false,"detail":"330.00 元 × 1 间 × 2 晚 · 含税 · stay2 · 2026-12-21T09:00:00+08:00","source":"演示住宿"},{"label":"往返套餐","amount_fen":310000,"estimated":false,"detail":"3100.00 元 × 全团 2 人，计 1 次 · 1 间 2 晚 · 含税 · package · 2026-12-21T09:00:00+08:00","source":"手填整包示例"},{"label":"去程票","amount_fen":85000,"estimated":false,"detail":"425.00 元 × 2 人 · 含税 · out2 · 2026-12-21T09:00:00+08:00","source":"演示票务"},{"label":"去程票托运行李","amount_fen":10000,"estimated":false,"detail":"全团加价，计 1 次 · out2 · 2026-12-21T09:00:00+08:00","source":"演示票务"}],"combinations":[{"id":"out3|back3|stay1|","out_id":"out3","back_id":"back3","stay_id":"stay1","bundle_id":null,"known_fen":292000,"estimated_fen":12000,"total_fen":304000,"balance_fen":96000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","返程班次跨日，01-11 00:18 到站"],"excluded":[],"group":"estimated","out_minutes":435,"back_minutes":398,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":true,"reasons":["综合推荐"],"charge_ids":[0,1,2,3,4,5,6,7]},{"id":"out1|back3|stay1|","out_id":"out1","back_id":"back3","stay_id":"stay1","bundle_id":null,"known_fen":318000,"estimated_fen":12000,"total_fen":330000,"balance_fen":70000,"missing":[],"warnings":["返程班次跨日，01-11 00:18 到站"],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":398,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":true,"reasons":[],"charge_ids":[8,9,2,3,4,5,6,7]},{"id":"out3|back1|stay1|","out_id":"out3","back_id":"back1","stay_id":"stay1","bundle_id":null,"known_fen":314000,"estimated_fen":12000,"total_fen":326000,"balance_fen":74000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站"],"excluded":[],"group":"estimated","out_minutes":435,"back_minutes":395,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":true,"reasons":[],"charge_ids":[0,1,10,3,4,5,6,7]},{"id":"out1|back1|stay1|","out_id":"out1","back_id":"back1","stay_id":"stay1","bundle_id":null,"known_fen":340000,"estimated_fen":12000,"total_fen":352000,"balance_fen":48000,"missing":[],"warnings":[],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":true,"reasons":["省时"],"charge_ids":[8,9,10,3,4,5,6,7]},{"id":"out1|back1|stay1|through","out_id":"out1","back_id":"back1","stay_id":"stay1","bundle_id":"through","known_fen":340000,"estimated_fen":12000,"total_fen":352000,"balance_fen":48000,"missing":[],"warnings":[],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":true,"reasons":["与同款单买相比预计相同"],"charge_ids":[11,12,3,4,5,6,7]},{"id":"out3|back3|stay3|","out_id":"out3","back_id":"back3","stay_id":"stay3","bundle_id":null,"known_fen":356000,"estimated_fen":12000,"total_fen":368000,"balance_fen":32000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","返程班次跨日，01-11 00:18 到站"],"excluded":[],"group":"estimated","out_minutes":435,"back_minutes":398,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out1|back1|stay1|through 可少花 160.00 元、少用 23 分钟"],"charge_ids":[0,1,2,13,4,5,6,7]},{"id":"out1|back3|stay3|","out_id":"out1","back_id":"back3","stay_id":"stay3","bundle_id":null,"known_fen":382000,"estimated_fen":12000,"total_fen":394000,"balance_fen":6000,"missing":[],"warnings":["返程班次跨日，01-11 00:18 到站"],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":398,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out1|back1|stay1|through 可少花 420.00 元、少用 3 分钟"],"charge_ids":[8,9,2,13,4,5,6,7]},{"id":"out3|back1|stay3|","out_id":"out3","back_id":"back1","stay_id":"stay3","bundle_id":null,"known_fen":378000,"estimated_fen":12000,"total_fen":390000,"balance_fen":10000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站"],"excluded":[],"group":"estimated","out_minutes":435,"back_minutes":395,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out1|back1|stay1|through 可少花 380.00 元、少用 20 分钟"],"charge_ids":[0,1,10,13,4,5,6,7]},{"id":"out1|back1|stay3|","out_id":"out1","back_id":"back1","stay_id":"stay3","bundle_id":null,"known_fen":404000,"estimated_fen":12000,"total_fen":416000,"balance_fen":-16000,"missing":[],"warnings":["预计超预算 160.00 元"],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out1|back1|stay1|through 可少花 640.00 元、少用 0 分钟"],"charge_ids":[8,9,10,13,4,5,6,7]},{"id":"out1|back1|stay3|through","out_id":"out1","back_id":"back1","stay_id":"stay3","bundle_id":"through","known_fen":404000,"estimated_fen":12000,"total_fen":416000,"balance_fen":-16000,"missing":[],"warnings":["预计超预算 160.00 元"],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":["与同款单买相比预计相同","同组 out1|back1|stay1|through 可少花 640.00 元、少用 0 分钟"],"charge_ids":[11,12,13,4,5,6,7]},{"id":"out3|back2|stay1|","out_id":"out3","back_id":"back2","stay_id":"stay1","bundle_id":null,"known_fen":278000,"estimated_fen":12000,"total_fen":290000,"balance_fen":110000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","返程班次跨日，01-11 04:20 到站"],"excluded":[],"group":"estimated","out_minutes":435,"back_minutes":725,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":true,"reasons":["省钱"],"charge_ids":[0,1,14,3,4,5,6,7]},{"id":"out1|back2|stay1|","out_id":"out1","back_id":"back2","stay_id":"stay1","bundle_id":null,"known_fen":304000,"estimated_fen":12000,"total_fen":316000,"balance_fen":84000,"missing":[],"warnings":["返程班次跨日，01-11 04:20 到站"],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":725,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out3|back3|stay1| 可少花 120.00 元、少用 307 分钟"],"charge_ids":[8,9,14,3,4,5,6,7]},{"id":"out3|back2|stay3|","out_id":"out3","back_id":"back2","stay_id":"stay3","bundle_id":null,"known_fen":342000,"estimated_fen":12000,"total_fen":354000,"balance_fen":46000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","返程班次跨日，01-11 04:20 到站"],"excluded":[],"group":"estimated","out_minutes":435,"back_minutes":725,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out1|back1|stay1|through 可少花 20.00 元、少用 350 分钟"],"charge_ids":[0,1,14,13,4,5,6,7]},{"id":"out1|back2|stay3|","out_id":"out1","back_id":"back2","stay_id":"stay3","bundle_id":null,"known_fen":368000,"estimated_fen":12000,"total_fen":380000,"balance_fen":20000,"missing":[],"warnings":["返程班次跨日，01-11 04:20 到站"],"excluded":[],"group":"estimated","out_minutes":415,"back_minutes":725,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":["同组 out1|back1|stay1|through 可少花 280.00 元、少用 330 分钟"],"charge_ids":[8,9,14,13,4,5,6,7]},{"id":"out1|back1|stay2|","out_id":"out1","back_id":"back1","stay_id":"stay2","bundle_id":null,"known_fen":326000,"estimated_fen":12000,"total_fen":338000,"balance_fen":62000,"missing":[],"warnings":["住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[8,9,10,15,4,5,6,7]},{"id":"out1|back1|stay2|package","out_id":"out1","back_id":"back1","stay_id":"stay2","bundle_id":"package","known_fen":310000,"estimated_fen":12000,"total_fen":322000,"balance_fen":78000,"missing":[],"warnings":["往返套餐条件差异 · 整包不含早、不可退，请按同一计划核对"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":["与单买条件不同 · 整包不含早、不可退，请按同一计划核对"],"charge_ids":[16,4,5,6,7]},{"id":"out1|back1|stay2|through","out_id":"out1","back_id":"back1","stay_id":"stay2","bundle_id":"through","known_fen":326000,"estimated_fen":12000,"total_fen":338000,"balance_fen":62000,"missing":[],"warnings":["住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":415,"back_minutes":395,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[11,12,15,4,5,6,7]},{"id":"out1|back2|stay2|","out_id":"out1","back_id":"back2","stay_id":"stay2","bundle_id":null,"known_fen":290000,"estimated_fen":12000,"total_fen":302000,"balance_fen":98000,"missing":[],"warnings":["返程班次跨日，01-11 04:20 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":415,"back_minutes":725,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[8,9,14,15,4,5,6,7]},{"id":"out1|back3|stay2|","out_id":"out1","back_id":"back3","stay_id":"stay2","bundle_id":null,"known_fen":304000,"estimated_fen":12000,"total_fen":316000,"balance_fen":84000,"missing":[],"warnings":["返程班次跨日，01-11 00:18 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":415,"back_minutes":398,"hotel_at":"2027-01-08T23:10:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[8,9,2,15,4,5,6,7]},{"id":"out2|back1|stay1|","out_id":"out2","back_id":"back1","stay_id":"stay1","bundle_id":null,"known_fen":295000,"estimated_fen":12000,"total_fen":307000,"balance_fen":93000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站"],"excluded":["高危 · 到店晚于最晚留房时间 01-09 04:00"],"group":"excluded","out_minutes":715,"back_minutes":395,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,10,3,4,5,6,7]},{"id":"out2|back1|stay2|","out_id":"out2","back_id":"back1","stay_id":"stay2","bundle_id":null,"known_fen":281000,"estimated_fen":12000,"total_fen":293000,"balance_fen":107000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":715,"back_minutes":395,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,10,15,4,5,6,7]},{"id":"out2|back1|stay3|","out_id":"out2","back_id":"back1","stay_id":"stay3","bundle_id":null,"known_fen":359000,"estimated_fen":12000,"total_fen":371000,"balance_fen":29000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站"],"excluded":["高危 · 到店晚于最晚留房时间 01-09 04:00"],"group":"excluded","out_minutes":715,"back_minutes":395,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,10,13,4,5,6,7]},{"id":"out2|back2|stay1|","out_id":"out2","back_id":"back2","stay_id":"stay1","bundle_id":null,"known_fen":259000,"estimated_fen":12000,"total_fen":271000,"balance_fen":129000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","返程班次跨日，01-11 04:20 到站"],"excluded":["高危 · 到店晚于最晚留房时间 01-09 04:00"],"group":"excluded","out_minutes":715,"back_minutes":725,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,14,3,4,5,6,7]},{"id":"out2|back2|stay2|","out_id":"out2","back_id":"back2","stay_id":"stay2","bundle_id":null,"known_fen":245000,"estimated_fen":12000,"total_fen":257000,"balance_fen":143000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","返程班次跨日，01-11 04:20 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":715,"back_minutes":725,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,14,15,4,5,6,7]},{"id":"out2|back2|stay3|","out_id":"out2","back_id":"back2","stay_id":"stay3","bundle_id":null,"known_fen":323000,"estimated_fen":12000,"total_fen":335000,"balance_fen":65000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","返程班次跨日，01-11 04:20 到站"],"excluded":["高危 · 到店晚于最晚留房时间 01-09 04:00"],"group":"excluded","out_minutes":715,"back_minutes":725,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,14,13,4,5,6,7]},{"id":"out2|back3|stay1|","out_id":"out2","back_id":"back3","stay_id":"stay1","bundle_id":null,"known_fen":273000,"estimated_fen":12000,"total_fen":285000,"balance_fen":115000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","返程班次跨日，01-11 00:18 到站"],"excluded":["高危 · 到店晚于最晚留房时间 01-09 04:00"],"group":"excluded","out_minutes":715,"back_minutes":398,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,2,3,4,5,6,7]},{"id":"out2|back3|stay2|","out_id":"out2","back_id":"back3","stay_id":"stay2","bundle_id":null,"known_fen":259000,"estimated_fen":12000,"total_fen":271000,"balance_fen":129000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","返程班次跨日，01-11 00:18 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":715,"back_minutes":398,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,2,15,4,5,6,7]},{"id":"out2|back3|stay3|","out_id":"out2","back_id":"back3","stay_id":"stay3","bundle_id":null,"known_fen":337000,"estimated_fen":12000,"total_fen":349000,"balance_fen":51000,"missing":[],"warnings":["去程班次跨日，01-09 04:00 到站","返程班次跨日，01-11 00:18 到站"],"excluded":["高危 · 到店晚于最晚留房时间 01-09 04:00"],"group":"excluded","out_minutes":715,"back_minutes":398,"hotel_at":"2027-01-09T04:50:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[17,18,2,13,4,5,6,7]},{"id":"out3|back1|stay2|","out_id":"out3","back_id":"back1","stay_id":"stay2","bundle_id":null,"known_fen":300000,"estimated_fen":12000,"total_fen":312000,"balance_fen":88000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":435,"back_minutes":395,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-10T22:35:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[0,1,10,15,4,5,6,7]},{"id":"out3|back2|stay2|","out_id":"out3","back_id":"back2","stay_id":"stay2","bundle_id":null,"known_fen":264000,"estimated_fen":12000,"total_fen":276000,"balance_fen":124000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","返程班次跨日，01-11 04:20 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":435,"back_minutes":725,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-11T05:05:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[0,1,14,15,4,5,6,7]},{"id":"out3|back3|stay2|","out_id":"out3","back_id":"back3","stay_id":"stay2","bundle_id":null,"known_fen":278000,"estimated_fen":12000,"total_fen":290000,"balance_fen":110000,"missing":[],"warnings":["去程班次跨日，01-09 01:15 到站","返程班次跨日，01-11 00:18 到站","住宿不可退，请先确认往返交通"],"excluded":["高危 · 到店晚于最晚留房时间 01-08 22:30"],"group":"excluded","out_minutes":435,"back_minutes":398,"hotel_at":"2027-01-09T02:25:00+08:00","home_at":"2027-01-11T01:23:00+08:00","expires_at":null,"frontier":false,"reasons":[],"charge_ids":[0,1,2,15,4,5,6,7]}]}</script>
+<script>"use strict";
+
+// The browser reorders existing combinations only. No itinerary or charge is built here.
+function comparisonIndex(data) {
+    const offers = new Map([...data.transports, ...data.stays, ...data.bundles]
+        .map(item => [item.quote.id, item]));
+    const ids = new Map(data.combinations.map(c => [c.id, c]));
+    const meta = new Map();
+
+    function isLate(t) {
+        if (!t) return false;
+        const local = ts => new Date(Date.parse(ts) + 8 * 3600000).toISOString();
+        const arrival = local(t.arrive_at);
+        const hour = Number(arrival.slice(11, 13));
+        return hour >= 23 || hour < 6 || arrival.slice(0, 10) !== local(t.depart_at).slice(0, 10);
+    }
+    const late = new Set(data.transports.filter(isLate).map(t => t.quote.id));
+    for (const c of data.combinations) {
+        const out = offers.get(c.out_id), back = offers.get(c.back_id);
+        const stay = offers.get(c.stay_id), bundle = offers.get(c.bundle_id);
+        // A bundle has its own quote and expiry. Its covered components are descriptive.
+        const sales = (bundle ? [bundle, bundle.stay_id ? null : stay] : [out, back, stay])
+            .filter(Boolean).map(item => item.quote);
+        const expiry = Math.min(Infinity, ...[c.expires_at, ...sales.map(q => q.expires_at)]
+            .filter(Boolean).map(Date.parse));
+        const time = c.out_minutes == null || c.back_minutes == null ? null
+            : c.out_minutes + c.back_minutes;
+        let group = c.group;
+        if (c.excluded.length) group = "excluded";
+        else if (group !== "excluded" && (data.legacy || time == null || c.total_fen == null ||
+                    c.missing.length || !out || !back || !stay)) group = "pending";
+        meta.set(c, {out, back, stay, bundle, sales, expiry, time, group,
+            late: late.has(c.out_id) || late.has(c.back_id)});
+    }
+    function groupOf(c, now) {
+        const m = meta.get(c);
+        return m.expiry <= now ? "expired" : m.group;
+    }
+    function allowed(c, filters, locks, now) {
+        const m = meta.get(c);
+        // A locked independent ticket is not interchangeable with its bundled equivalent.
+        return (!locks.out || (!m.bundle && c.out_id === locks.out))
+            && (!locks.back || (!m.bundle && c.back_id === locks.back))
+            && (!locks.stay || (!m.bundle?.stay_id && c.stay_id === locks.stay))
+            && (!locks.bundle || c.bundle_id === locks.bundle)
+            && (!filters.out || m.out?.mode === filters.out)
+            && (!filters.back || m.back?.mode === filters.back)
+            && (!filters.daytime || !m.late)
+            && (!filters.refundable || (!m.bundle?.stay_id && m.stay?.refundable === true &&
+                (!m.stay.cancel_by || Date.parse(m.stay.cancel_by) > now)))
+            && (!filters.within || (c.balance_fen != null && c.balance_fen >= 0 &&
+                c.total_fen != null && !c.missing.length && !data.legacy));
+    }
+    function compare(a, b) {
+        return a.warnings.length - b.warnings.length || a.total_fen - b.total_fen
+            || meta.get(a).time - meta.get(b).time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    }
+    function rank(items, weight) {
+        if (!items.length) return null;
+        const costOrder = items.slice().sort((a, b) => a.total_fen - b.total_fen ||
+            meta.get(a).time - meta.get(b).time || compare(a,b));
+        let cheapest = costOrder[0], quickest = costOrder[0], slow = 0;
+        const frontier = [], dominated = new Map();
+        for (const c of costOrder) {
+            const t = meta.get(c).time;
+            slow = Math.max(slow, t);
+            if (c.total_fen === cheapest.total_fen && compare(c, cheapest) < 0) cheapest = c;
+            if (t < meta.get(quickest).time || (t === meta.get(quickest).time &&
+                    compare(c, quickest) < 0)) quickest = c;
+            const last = frontier.at(-1);
+            if (!last || t < meta.get(last).time ||
+                    (t === meta.get(last).time && c.total_fen === last.total_fen)) frontier.push(c);
+            else dominated.set(c, last);
+        }
+        const low = cheapest.total_fen, fast = meta.get(quickest).time;
+        const range = costOrder.at(-1).total_fen - low || 1, span = slow - fast || 1;
+        const scores = new Map();
+        for (const c of items) {
+            const score = (1 - weight) * ((c.total_fen - low) / range)
+                + weight * ((meta.get(c).time - fast) / span);
+            scores.set(c, Math.round(score * 1e12));
+        }
+        items.sort((a,b) => scores.get(a) - scores.get(b) || compare(a,b));
+        const picks = new Map();
+        for (const [c, name] of [[items[0], "综合推荐"], [cheapest, "省钱"], [quickest, "省时"]]) {
+            if (!picks.has(c)) picks.set(c, []);
+            picks.get(c).push(name);
+        }
+        return {items, frontier, dominated, picks, low, high: costOrder.at(-1).total_fen, fast, slow};
+    }
+    function filter(filters, locks, weight, now) {
+        const groups = {complete: [], estimated: [], pending: [], excluded: [], expired: []};
+        const visible = new Set();
+        for (const c of data.combinations) {
+            if (!allowed(c, filters, locks, now)) continue;
+            groups[groupOf(c, now)].push(c);
+            visible.add(c);
+        }
+        const ranks = {complete: rank(groups.complete, weight), estimated: rank(groups.estimated, weight)};
+        return {groups, ranks, visible, best: ranks.complete || ranks.estimated};
+    }
+    return {meta, ids, offers, filter, groupOf};
+}
+
+(() => {
+    "use strict";
+    const $ = id => document.getElementById(id);
+    const data = window.__TRIP_DATA__ = JSON.parse($("trip-data").textContent);
+    for (const c of data.combinations) {
+        c.charges = c.charge_ids.map(i => data.charge_catalog[i]);
+        delete c.charge_ids;
+    }
+    delete data.charge_catalog;
+    const query = data.query;
+    const {ids, meta, filter, groupOf} = comparisonIndex(data);
+    const names = {out: "去程", back: "返程", stay: "住宿", bundle: "整组"};
+    const groups = {complete: "完整报价", estimated: "含估算", pending: "待核实",
+        excluded: "不可行", expired: "已过期"};
+    const modes = {rail: "高铁", flight: "飞机"};
+    const status = {ok: "正常", cached: "缓存", disabled: "未配置或停用", timeout: "超时",
+        limited: "限流", empty: "无结果", error: "异常", invalid: "解析失败",
+        expired: "已过期", unauthorized: "未授权", partial: "部分返回"};
+    const fmt = new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 2});
+    const money = value => value == null ? "待核实" : "¥" + fmt.format(value / 100);
+    const minutes = n => n == null ? "待核实" : (n >= 60 ? Math.floor(n / 60) + " 小时 " : "")
+        + (n % 60 || !n ? n % 60 + " 分" : "");
+    const dates = new Intl.DateTimeFormat("sv-SE", {dateStyle: "short", timeStyle: "medium",
+        timeZone: "Asia/Shanghai"});
+    function date(ts, full = false) {
+        if (!ts) return "待核实";
+        const local = dates.format(new Date(ts));
+        return full ? local : local.slice(5, 16);
+    }
+    const journey = t => t && Math.round((Date.parse(t.arrive_at) - Date.parse(t.depart_at)) / 60000);
+    const estimate = c => c.group === "estimated" || c.charges.some(line => line.estimated);
+    const partial = c => data.legacy || c.total_fen == null || c.missing.length > 0;
+    const amount = c => money(partial(c) ? c.known_fen : c.total_fen);
+    const priceLabel = c => data.legacy ? "去程小计（含住宿）" : partial(c) ? "已知小计"
+        : estimate(c) ? "预计总额" : "全团总价";
+    const packageName = b => b.stay_id ? "往返住宿套餐" : "往返联票";
+    const yes = (v, positive, negative) => v == null ? "待核实" : v ? positive : negative;
+    const join = xs => xs.filter(Boolean).join(" · ");
+    const route = t => t ? join([modes[t.mode], t.code, t.seat || "舱席待核实"]) : "缺少班次";
+    const station = t => t ? `${date(t.depart_at)} ${t.origin} → ${date(t.arrive_at)} ${t.destination}` : "";
+    const room = s => s ? join([s.hotel, s.room || "房型待核实", s.plan || "价计划待核实"]) : "缺少住宿";
+    const titleOf = c => {
+        const {out,back,stay,bundle} = meta.get(c);
+        return join([bundle && packageName(bundle), (out?.code || "缺去程") + " → " +
+            (back?.code || "缺返程"), stay?.room || stay?.hotel || "缺住宿", stay?.plan]);
+    };
+    const publicReasons = c => c.reasons.filter(s => !["省钱","省时","综合推荐"].includes(s)
+        && !s.startsWith("同组 "));
+    const signed = diff => diff ? (diff > 0 ? "多 " : "少 ") + money(Math.abs(diff)) : "相同";
+    function difference(c, previous) {
+        if (!previous || c === previous) return "";
+        const group = groupOf(c, now);
+        return (group === "complete" || group === "estimated") && group === groupOf(previous, now)
+            ? (group === "estimated" ? "预计" : "") + signed(c.total_fen - previous.total_fen)
+            : "口径不同，暂不比较";
+    }
+    function budget(c) {
+        if (query.budget_fen == null) return "未设置预算";
+        if (data.legacy) return "缺返程，不计算结余";
+        if (partial(c)) return c.balance_fen < 0 ? "至少超 " + money(-c.balance_fen) : "费用待补齐";
+        if (c.balance_fen == null) return "预算待核实";
+        return (estimate(c) ? "预计" : "") + (c.balance_fen < 0 ? "超 " : "余 ")
+            + money(Math.abs(c.balance_fen));
+    }
+
+    // Text and dynamic attributes are assigned through DOM APIs. No data becomes markup.
+    function node(tag, text, cls) {
+        const result = document.createElement(tag);
+        if (text != null) result.textContent = text;
+        if (cls) result.className = cls;
+        return result;
+    }
+    const div = (text, cls) => node("div", text, cls);
+    const tag = (text, cls = "") => node("span", text, "tag " + cls);
+    function button(text, action, cls) {
+        const b = node("button", text, cls);
+        b.addEventListener("click", action);
+        return b;
+    }
+    function message(id, text, cls = "alert") {
+        const box = $(id);
+        box.className = cls;
+        box.textContent = text;
+        box.hidden = !text;
+    }
+    function note(box, text, cls) {
+        if (text) box.append(div(text, cls || "hint"));
+    }
+    const generation = Date.parse(data.generated_at);
+    const clock = () => Math.max(generation, Date.now());
+    let now = clock(), previous = null, locks = {}, result, active, page = 0;
+    let current = ids.get(data.selected_id) || ids.get(data.recommended_ids[0]) || data.combinations[0];
+    const storageKey = "trip-copilot:v2:" + data.generated_at + ":" + data.selected_id;
+    try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        if (ids.has(saved?.id)) {
+            current = ids.get(saved.id);
+            for (const key of Object.keys(names)) {
+                const id = saved.locks?.[key];
+                if (id && current[key + "_id"] === id) locks[key] = id;
+            }
+        }
+    } catch { /* File URLs and private windows may not provide storage. */ }
+
+    function quoteInfo(q) {
+        const basis = {known: "已知", estimate: "估算", lead: "参考线索"};
+        const unit = {person: "每人", group: "全团", room_night: "间夜", first_night: "首晚",
+            nightly_average: "每间夜均价", unknown: "单位待核实"};
+        return join([q.source, q.id, basis[q.basis], q.reference, unit[q.unit],
+            yes(q.tax_included, "已含税", "未含税"),
+            q.available == null ? "余量待核实" : q.available === 0 ? "售罄" : "余量 " + q.available,
+            "采集 " + date(q.observed_at, true),
+            q.expires_at && "有效至 " + date(q.expires_at, true)]);
+    }
+    function roomInfo(s, bundle) {
+        if (bundle?.stay_id) return [
+            join([s.checkin, "至 " + s.checkout, "整包住宿", yes(bundle.stay_confirmed, "已确认", "需确认")]),
+            join([bundle.quote.terms || "套餐权益待核实", ...bundle.differences]),
+            join(["最早入住 " + date(s.earliest), "最晚留房 " + date(s.hold_until)])
+        ];
+        return [
+            join([s.checkin, s.checkout && "至 " + s.checkout, s.bed || "床型待核实", s.window || "窗型待核实",
+                s.capacity ? "每间最多 " + s.capacity + " 人" : "容量待核实",
+                s.breakfasts == null ? "早餐待核实" : s.breakfasts ? "含早 " + s.breakfasts + " 份" : "无早"]),
+            join(["退改 " + yes(s.refundable, "可取消", "不可退"), s.cancel_by && "取消截止 " + date(s.cancel_by),
+                yes(s.confirmed, "即时确认", "需确认"), "24 小时前台 " + yes(s.desk_24h, "有", "无")]),
+            join(["最早入住 " + date(s.earliest), "最晚留房 " + date(s.hold_until)])
+        ];
+    }
+    function flightInfo(t) {
+        return join([t.included_kg != null && "行李 " + t.included_kg + " kg",
+            "票面 " + minutes(journey(t)), "提前 " + query[t.mode + "_buffer_min"] + " 分",
+            "出站 " + query[t.mode + "_exit_min"] + " 分"]);
+    }
+    function setup() {
+        $("route").textContent = query.origin + (data.legacy ? " → " : " ⇄ ") + query.destination;
+        document.title = $("route").textContent + " · Trip Copilot" + (data.demo ? " · 演示" : "");
+        $("mode").textContent = data.legacy ? "旧版演示 · 缺返程" : data.demo ? "演示 · 虚拟数据" : "离线快照";
+        const nights = (Date.parse(query.checkout) - Date.parse(query.checkin)) / 86400000;
+        $("trip").textContent = join([query.depart + " — " + query.return_date, query.adults + " 位成人",
+            query.rooms + " 间 " + nights + " 晚", query.hotel_area]);
+        $("generated").textContent = "生成于 " + date(data.generated_at, true);
+        $("query-summary").textContent = join(["去程出发 " + query.out_window,
+            data.legacy ? "缺返程" : "返程出发 " + query.back_window, "查看全部条件"]);
+        $("query").append(...[
+            "去程出发 " + query.depart + " " + query.out_window,
+            data.legacy ? "返程未导入" : "返程出发 " + query.return_date + " " + query.back_window,
+            "最迟到店 " + (query.hotel_by ? date(query.hotel_by) : "不限"),
+            "最迟到家 " + (query.arrive_by ? date(query.arrive_by) : "不限，可次日到"),
+            "入住 " + query.checkin + " 至 " + query.checkout,
+            "逐间入住 " + query.occupancy.join(" / ") + " 人",
+            "房型关键词 " + (query.room_type || "不限"),
+            "逐人托运 " + query.bags_kg.join(" / ") + " kg",
+            "交通方式 " + query.modes.map(m => modes[m]).join(" / "),
+            query.refundable_only ? "仅限可取消" : "退改不限",
+            query.budget_fen == null ? "无预算限制" : (query.hard_budget ? "预算上限 " : "预算偏好 ") + money(query.budget_fen)
+        ].map(t => div(t)));
+        if (data.legacy) message("diagnosis", "旧版演示仅含去程与住宿，缺返程。去程小计不参与往返排名。");
+        if (!current) {
+            message("diagnosis", "本次没有可展示的组合。请查看来源状态和单项候选，补齐缺失条件后重新生成报告。");
+            for (const id of ["current","controls","comparison","itinerary","bill","share","copy"]) $(id).hidden = true;
+        }
+        if (data.issues.length) {
+            const details = node("details");
+            details.append(node("summary", "查询说明 · " + data.issues.length + " 项"));
+            for (const issue of data.issues) note(details, issue);
+            details.open = !current;
+            $("issues").append(details);
+        }
+        const providers = Object.entries(data.provider_status);
+        const degraded = providers.filter(([, p]) => !["ok", "cached"].includes(p.status)).length;
+        $("source-link").textContent = join(["来源 " + providers.length,
+            degraded && degraded + " 项受限"]) + " ↓";
+        $("source-link").title = providers.map(([name,p]) => name + " · " + status[p.status]).join(" / ");
+        $("source-time").textContent = "采集时间 · UTC+8";
+        const times = [];
+        for (const [name, p] of providers) {
+            const row = div(null, "source");
+            row.append(node("b", name), tag(status[p.status],
+                ["ok","cached"].includes(p.status) ? "" : "warn"));
+            row.append(div(join([p.reason, p.observed_at && date(p.observed_at, true),
+                p.retry_at && "可重试 " + date(p.retry_at, true),
+                p.missing_fields.length && "缺少 " + p.missing_fields.join("、"), "调用 " + p.calls + " 次"]), "hint"));
+            $("provider-status").append(row);
+            if (p.observed_at) times.push(Date.parse(p.observed_at));
+        }
+        if (!providers.length) note($("provider-status"), "未提供来源状态。");
+        for (const item of [...data.transports, ...data.stays, ...data.bundles]) {
+            times.push(Date.parse(item.quote.observed_at));
+            const box = div(null, "offer");
+            box.append(node("b", item.direction ? join([names[item.direction], route(item), station(item)])
+                : item.hotel ? room(item) : packageName(item)));
+            if (item.hotel) note(box, roomInfo(item).join(" · "));
+            note(box, quoteInfo(item.quote));
+            note(box, item.quote.terms);
+            $("offers").append(box);
+        }
+        $("raw-options").hidden = !$("offers").childElementCount;
+        if (times.length) $("as-of").textContent = "最近采集 " + date(Math.max(...times), true) + "。";
+        $("weight").value = query.time_weight;
+        $("within").disabled = data.legacy || query.budget_fen == null;
+        $("filter-back").disabled = data.legacy;
+        for (const a of ["flight","rail"]) for (const b of ["flight","rail"]) {
+            const list = data.combinations.filter(c => meta.get(c).out?.mode === a && meta.get(c).back?.mode === b);
+            const explanation = list.length ? list.length + " 组" : "没有匹配组合，请查看查询说明及来源状态";
+            note($("coverage-lines"), modes[a] + "去 / " + modes[b] + "回 · " + explanation);
+        }
+    }
+
+
+    function choose(c) {
+        if (!result.visible.has(c) || c === current) return;
+        previous = current;
+        current = c;
+        active = groupOf(c, now);
+        page = Math.floor(result.groups[active].indexOf(c) / pageSize);
+        update();
+    }
+    function toggle(key) {
+        if (locks[key]) delete locks[key];
+        else locks[key] = current[key + "_id"];
+        update(true);
+    }
+    function lockButton(key) {
+        const locked = Boolean(locks[key]);
+        const b = button(locked ? "解除锁定" : "锁定" + names[key], () => toggle(key), "lock");
+        b.id = "lock-" + key;
+        b.dataset.lock = key;
+        b.setAttribute("aria-pressed", locked);
+        return b;
+    }
+    function productCharges(box, label) {
+        for (const ch of current.charges) {
+            if (!ch.label.startsWith(label)) continue;
+            const row = div(null, "line-price");
+            row.append(node("b", join([ch.label, ch.estimated && "估算", money(ch.amount_fen)])));
+            row.append(node("span", ch.detail.split(" · ")[0]));
+            box.append(row);
+        }
+    }
+    function segment(key, item, covered, options) {
+        const box = div(null, "segment");
+        box.dataset.part = key;
+        const head = div(null, "heading");
+        head.append(node("b", names[key]));
+        if (covered) head.append(tag("整组包含"));
+        else if (item) head.append(lockButton(key));
+        box.append(head);
+        if (!item) {
+            note(box, "缺" + names[key] + "，请补充报价。", "caution");
+            return box;
+        }
+        box.dataset.quoteId = item.quote.id;
+        const select = node("select");
+        select.id = key;
+        select.setAttribute("aria-label", "选择" + names[key]);
+        for (const c of options) {
+            const candidate = meta.get(c)[key];
+            const diff = difference(c, current);
+            const label = key === "stay" ? room(candidate) : join([route(candidate), date(candidate.depart_at)]);
+            const opt = node("option", join([label, candidate.quote.source, candidate.quote.id,
+                c !== current && groups[groupOf(c, now)], diff]));
+            opt.value = candidate.quote.id;
+            opt.dataset.id = c.id;
+            opt.selected = c === current;
+            select.append(opt);
+        }
+        select.disabled = Boolean(covered || locks[key] || options.length < 2);
+        select.addEventListener("change", () => choose(ids.get(select.selectedOptions[0].dataset.id)));
+        box.append(select);
+        if (key === "stay") {
+            for (const info of roomInfo(item, meta.get(current).bundle)) note(box, info);
+        } else {
+            note(box, station(item), "station");
+            note(box, join([flightInfo(item), "门到门 " + minutes(current[key + "_minutes"])]));
+        }
+        if (!covered) {
+            productCharges(box, key === "stay" ? "住宿" : names[key] + "票");
+            note(box, quoteInfo(item.quote));
+            note(box, "退改条款 · " + (item.quote.terms || "待核实"));
+        }
+        return box;
+    }
+    function itinerary() {
+        const {out, back, stay, bundle} = meta.get(current);
+        const list = $("segments");
+        list.replaceChildren();
+        $("unlock").disabled = !Object.keys(locks).length;
+        const options = {out: [current], back: [current], stay: [current]};
+        const packages = new Map();
+        const separate = [];
+        for (const c of result.visible) {
+            if (c.bundle_id) {
+                if (!packages.has(c.bundle_id) || c.stay_id === current.stay_id) packages.set(c.bundle_id, c);
+            } else separate.push(c);
+            if (c === current || c.bundle_id !== current.bundle_id) continue;
+            // Change one dimension at a time without silently altering any other choice.
+            if (c.stay_id === current.stay_id && c.back_id === current.back_id) options.out.push(c);
+            if (c.stay_id === current.stay_id && c.out_id === current.out_id) options.back.push(c);
+            if (c.out_id === current.out_id && c.back_id === current.back_id) options.stay.push(c);
+        }
+        if (data.bundles.length) {
+            const area = div(null, "segment");
+            const head = div(null, "heading");
+            head.append(node("b", bundle ? packageName(bundle) : "独立购买"));
+            if (bundle) {
+                head.append(lockButton("bundle"));
+                packages.set(current.bundle_id, current);
+            }
+            area.append(head);
+            const select = node("select");
+            select.id = "bundle";
+            select.setAttribute("aria-label", "整体切换套餐或联票");
+            if (!bundle) select.append(new Option("独立购买 · 查看整组报价", ""));
+            for (const [id, c] of packages) {
+                const opt = new Option(join([packageName(meta.get(c).bundle), id, titleOf(c),
+                    priceLabel(c) + " " + amount(c)]), id);
+                opt.dataset.id = c.id;
+                opt.selected = c === current;
+                select.append(opt);
+            }
+            select.disabled = Boolean(locks.bundle || select.options.length < 2);
+            select.onchange = () => choose(ids.get(select.selectedOptions[0].dataset.id));
+            area.append(select);
+            if (bundle) {
+                productCharges(area, "往返");
+                note(area, join([quoteInfo(bundle.quote), bundle.quote.terms]));
+                note(area, bundle.stay_id ? "套餐含往返和住宿，只能整体更换。" : "联票含去返两程。换单程前请先解除整组。");
+                const alt = separate.find(c => c.out_id === current.out_id && c.back_id === current.back_id
+                    && c.stay_id === current.stay_id) || separate.find(c => c.stay_id === current.stay_id) || separate[0];
+                const release = button("解除整组，改用独立报价", () => choose(alt));
+                release.id = "release-bundle";
+                release.disabled = !alt;
+                area.append(release);
+                note(area, alt ? "将切换至 " + titleOf(alt) + " · " + amount(alt)
+                    : locks.bundle ? "请先解除整组锁定。" : "没有符合筛选的独立报价，无法拆分。");
+            }
+            list.append(area);
+        }
+        list.append(segment("out", out, bundle, options.out), segment("back", back, bundle, options.back),
+            segment("stay", stay, bundle?.stay_id, options.stay));
+    }
+    function riskNotes(c) {
+        const m = meta.get(c);
+        const warnings = [...c.excluded, ...c.missing, ...c.warnings, ...publicReasons(c)];
+        if (m.bundle?.differences.length && !warnings.some(t => t.includes("条件不同"))) {
+            warnings.push("套餐差异 · " + m.bundle.differences.join("、"));
+        }
+        if (m.expiry <= now) warnings.unshift("报价已过期，仅供复盘，请重新查询。");
+        if (data.legacy) warnings.unshift("缺返程，仅展示去程和住宿小计。");
+        return warnings;
+    }
+    function summary() {
+        const c = current, m = meta.get(c), group = groupOf(c, now);
+        for (const id of ["current", "itinerary", "bill", "share", "plot"]) $(id).dataset.id = c.id;
+        $("current").dataset.group = group;
+        $("evidence").textContent = groups[group] + " · " + priceLabel(c);
+        $("total").textContent = amount(c);
+        const subtotals = join(["已知 " + money(c.known_fen), estimate(c) && "估算 " + money(c.estimated_fen)]);
+        $("subtotal").textContent = subtotals;
+        $("budget-label").textContent = query.budget_fen == null ? "预算" : "预算 " + money(query.budget_fen);
+        $("balance").textContent = budget(c);
+        $("balance").className = c.balance_fen < 0 ? "over" : "";
+        $("delta").textContent = previous ? "较上次选择 " + difference(c, previous)
+            : partial(c) ? "仅计已知费用，详见账单" : "含交通、住宿及接驳";
+        $("duration-label").textContent = data.legacy ? "去程" : "往返";
+        $("duration").textContent = minutes(data.legacy ? c.out_minutes : m.time);
+        $("ticket-time").textContent = "票面在途 " + minutes(m.out && m.back
+            ? journey(m.out) + journey(m.back) : data.legacy ? journey(m.out) : null);
+        $("arrival").replaceChildren(div("到店  " + date(c.hotel_at)), div("到家  " + date(c.home_at)));
+        $("fresh").textContent = join([titleOf(c), group === "expired" && "已过期，仅供复盘",
+            c.excluded[0] || c.missing[0] || c.warnings[0],
+            isFinite(m.expiry) ? "有效至 " + date(m.expiry, true) : "未提供有效期"]);
+        const risk = $("risk");
+        risk.replaceChildren();
+        const reasons = riskNotes(c);
+        risk.className = c.excluded.length ? "alert danger" : reasons.length ? "alert" : "alert ok";
+        risk.append(node("b", c.excluded.length ? "行程冲突 · 不可行" : reasons.length
+            ? "出行提醒与待核实项" : "未发现已知冲突，出发前请复核"));
+        for (const reason of reasons) note(risk, reason, "reason");
+        const bill = $("charges");
+        bill.replaceChildren();
+        for (const charge of c.charges) {
+            const row = div(null, "charge");
+            const label = div(charge.label);
+            if (charge.estimated) label.append(tag("估算","warn"));
+            row.append(label, node("b", money(charge.amount_fen)));
+            note(row, join([charge.source, charge.detail]));
+            bill.append(row);
+        }
+        if (!c.charges.length) note(bill, "暂无费用明细。");
+        for (const missing of c.missing) note(bill, "待核实 · " + missing, "caution");
+        $("bill-sum").replaceChildren(div(subtotals, "hint"), node("b", priceLabel(c) + " " + amount(c)));
+        checklist(reasons);
+    }
+    function checklist(reasons) {
+        const c = current, m = meta.get(c);
+        const lines = [join([$("route").textContent, data.demo && "演示数据", $("trip").textContent]),
+            "北京时间 UTC+8 · " + $("generated").textContent, groups[groupOf(c,now)] + " · " + titleOf(c),
+            "逐人托运 " + query.bags_kg.join(" / ") + " kg",
+            "去程 " + join([route(m.out), station(m.out)]), "返程 " + join([route(m.back), station(m.back)]),
+            "入住 " + query.checkin + " 至 " + query.checkout + " · " + room(m.stay),
+            ...(m.stay ? roomInfo(m.stay, m.bundle) : []),
+            "预计到店 " + date(c.hotel_at) + " · 预计到家 " + date(c.home_at),
+            "门到门 · 去程 " + minutes(c.out_minutes) + " · 返程 " + minutes(c.back_minutes),
+            priceLabel(c) + " " + amount(c) + " · " + budget(c), $("subtotal").textContent,
+            ...c.charges.map(ch => join([ch.label, ch.estimated && "估算", money(ch.amount_fen), ch.detail, ch.source])),
+            ...reasons, "请按以下条件重新核对税费、行李、余量、留房和退改条款。"];
+        $("links").replaceChildren();
+        for (const q of m.sales) {
+            lines.push(join([quoteInfo(q), q.terms || "退改待核实", q.link]));
+            if (!q.link) continue;
+            const level = q.link.includes("/hotel/detail/") ? "酒店详情" :
+                q.link.endsWith("/leftTicket/init") ? "车票查询" : "平台入口";
+            const link = node("a", q.source + " · " + level + " ↗");
+            link.href = q.link;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            $("links").append(link);
+        }
+        $("checklist").value = lines.join("\n");
+        if (!$("links").childElementCount) note($("links"), "没有可用直链，请复制清单后按班次和房型核对。");
+    }
+    let toastTimer;
+    async function copy() {
+        try {
+            await navigator.clipboard.writeText($("checklist").value);
+            message("toast", "已复制当前行程核对清单", "");
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => $("toast").hidden = true, 2500);
+        } catch {
+            $("check-details").open = true;
+            $("checklist").focus();
+            $("checklist").select();
+            $("check-details").querySelector("summary").textContent = "浏览器限制了复制，请按 Ctrl+C 或长按复制";
+        }
+    }
+
+
+    const pageSize = 6;
+    function card(c, badges) {
+        const m = meta.get(c), state = groupOf(c, now);
+        const box = div(null, "candidate" + (c === current ? " chosen" : ""));
+        box.dataset.id = c.id;
+        const head = div(null, "heading");
+        const tags = div(null, "badges");
+        if (badges) for (const name of badges) tags.append(tag(name));
+        if (c === current) tags.append(tag("当前选择", "blue"));
+        if (!badges && c !== current) tags.append(tag(groups[state], state === "excluded" ? "warn" : ""));
+        if (m.bundle) tags.append(tag(packageName(m.bundle), "blue"));
+        head.append(tags, node("b", join([priceLabel(c), amount(c)]), "price"));
+        box.append(head, node("b", join([m.out && route(m.out), m.back && route(m.back)]) || "缺交通"));
+        note(box, room(m.stay));
+        note(box, m.sales.map(q => q.source + " / " + q.id).join(" · "));
+        const timing = join([m.out && "去 " + date(m.out.depart_at), m.back && "返 " + date(m.back.depart_at)]);
+        note(box, join([timing, "门到门 " + minutes(m.time)]));
+        const better = result.ranks[state]?.dominated.get(c);
+        if (better) note(box, "同组可少花 " + money(c.total_fen - better.total_fen)
+            + "、少用 " + minutes(m.time - meta.get(better).time) + " · " + titleOf(better));
+        const reasons = riskNotes(c);
+        if (reasons.length) note(box, reasons.slice(0,2).join(" · "), "caution");
+        const foot = div(null,"heading foot");
+        const diff = difference(c, current);
+        foot.append(node("span", diff ? "比当前 " + diff : budget(c), "hint"));
+        const entire = current.bundle_id !== c.bundle_id && (current.bundle_id || c.bundle_id);
+        const action = button(c === current ? "已选择" : entire ? "整体换用" :
+            (state === "complete" || state === "estimated" ? "选用方案" : "查看详情"), () => choose(c));
+        action.dataset.select = c.id;
+        action.disabled = c === current;
+        foot.append(action);
+        box.append(foot);
+        return box;
+    }
+    function recommendations() {
+        const panel = $("recommendations");
+        panel.replaceChildren();
+        const best = result.best;
+        $("recommend-label").textContent = best ? groups[groupOf(best.items[0],now)] + " · 同组比较" : "暂无可比方案";
+        if (best) {
+            for (const [c, labels] of best.picks) panel.append(card(c, labels));
+        } else {
+            const reason = result.groups.excluded[0]?.excluded[0] || result.groups.pending[0]?.missing[0];
+            note(panel, reason || (result.groups.expired.length ? "报价已过期，仅供复盘。"
+                : "暂无符合条件且可以比较的组合，请核对筛选、缺项与来源状态。"));
+        }
+    }
+    function list() {
+        const tabs = $("tabs");
+        tabs.replaceChildren();
+        for (const [key, items] of Object.entries(result.groups)) {
+            const tab = button(groups[key] + " " + items.length, () => {
+                active = key; page = 0; list(); plot();
+            });
+            tab.dataset.group = key;
+            tab.disabled = !items.length;
+            tab.setAttribute("aria-pressed", key === active);
+            tabs.append(tab);
+        }
+        const items = result.groups[active] || [];
+        const pages = Math.ceil(items.length / pageSize);
+        page = Math.min(page, Math.max(0, pages - 1));
+        $("candidates").replaceChildren(...items.slice(page * pageSize, (page + 1) * pageSize)
+            .map(c => card(c)));
+        if (!items.length) note($("candidates"), "无匹配方案。请更改筛选或解除锁定。");
+        $("page").hidden = pages < 2;
+        $("page-number").textContent = (page + 1) + " / " + pages;
+        $("prev").disabled = !page;
+        $("next").disabled = page + 1 >= pages;
+        $("count").textContent = "符合筛选 " + result.visible.size + " / " + ids.size;
+    }
+    const canvas = $("scatter");
+    let points = [];
+    function plot() {
+        const ranked = result.ranks[active] || result.best;
+        const items = ranked?.items || [];
+        points = [];
+        canvas.hidden = $("legend").hidden = !items.length;
+        $("plot-label").textContent = ranked ? join([groups[groupOf(items[0], now)], items.length + " 组",
+            !items.includes(current) && "当前选择不在本组"]) : "";
+        $("frontier").textContent = ranked ? "绿线为当前筛选下的前沿，共 " + ranked.frontier.length +
+            " 组。没有其他方案在费用与时间上都不差且至少一项更优。点击散点可选择整组方案。"
+            : "缺少可比总额或双向耗时，暂不绘制散点。";
+        canvas.dataset.frontier = ranked?.frontier.length || 0;
+        canvas.dataset.count = items.length;
+        canvas.dataset.id = items.includes(current) ? current.id : "";
+        if (!items.length) return;
+        const width = canvas.clientWidth, height = canvas.clientHeight;
+        if (!width || !height) return;
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = width * ratio; canvas.height = height * ratio;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(ratio, ratio);
+        const left = 75, right = width - 24, top = 26, bottom = height - 38;
+        const {low, high, fast, slow} = ranked;
+        function pos(c) {
+            const x = fast === slow ? .5 : (meta.get(c).time - fast) / (slow - fast);
+            const y = low === high ? .5 : (c.total_fen - low) / (high - low);
+            return {x: left + x * (right - left), y: bottom - y * (bottom - top), c};
+        }
+        ctx.font = "11px system-ui";
+        ctx.fillStyle = "#506578";
+        ctx.strokeStyle = "#dce6eb";
+        for (let i = 0; i <= 4; i++) {
+            const x = left + i * (right - left) / 4, y = bottom - i * (bottom - top) / 4;
+            ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y); ctx.stroke();
+            ctx.textAlign = "right";
+            if (low !== high || i === 2) ctx.fillText(money(Math.round(low + i * (high - low) / 4)), left - 10, y + 4, left - 12);
+            ctx.textAlign = "center";
+            if (fast !== slow || i === 2) ctx.fillText(Math.round(fast + i * (slow-fast) / 4), x, bottom + 15);
+        }
+        ctx.fillText("往返门到门 / 分钟", (left + right) / 2, height - 4);
+        ctx.beginPath();
+        for (const c of ranked.frontier) {
+            const {x,y} = pos(c);
+            ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = "#008269"; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = "#367b9777";
+        for (const c of items) {
+            const point = pos(c), {x,y} = point;
+            points.push(point);
+            const {out,back} = meta.get(c);
+            if (out.mode !== back.mode) {
+                ctx.beginPath(); ctx.moveTo(x,y-5); ctx.lineTo(x+5,y); ctx.lineTo(x,y+5);
+                ctx.lineTo(x-5,y); ctx.fill();
+            } else if (out.mode === "rail") ctx.fillRect(x-3,y-3,6,6);
+            else { ctx.beginPath(); ctx.arc(x,y,3.6,0,2*Math.PI); ctx.fill(); }
+        }
+        if (items.includes(current)) {
+            const {x,y} = pos(current);
+            ctx.beginPath(); ctx.arc(x,y,8,0,2*Math.PI);
+            ctx.strokeStyle = "#184cba"; ctx.lineWidth = 3; ctx.stroke();
+        }
+        const {x,y} = points[0];
+        ctx.font = "bold 14px system-ui";
+        ctx.fillStyle = "#006858"; ctx.fillText("★", x, y-11);
+    }
+    function nearest(event) {
+        let chosen, min = 144;
+        for (const point of points) {
+            const d = (event.offsetX-point.x)**2 + (event.offsetY-point.y)**2;
+            if (d < min) { chosen = point.c; min = d; }
+        }
+        return chosen;
+    }
+    canvas.onmousemove = event => {
+        const c = nearest(event);
+        canvas.title = c ? join([titleOf(c), amount(c), minutes(meta.get(c).time)]) : "";
+    };
+    canvas.onclick = event => {
+        const c = nearest(event);
+        if (c) choose(c);
+    };
+    function update(resetPage = false, weightOnly = false) {
+        now = clock();
+        const weight = Number($("weight").value);
+        $("weight-value").textContent = "省时权重 " + Math.round(weight * 100) + "%";
+        result = filter({out: $("filter-out").value, back: $("filter-back").value,
+            daytime: $("daytime").checked, within: $("within").checked,
+            refundable: $("refundable").checked}, locks, weight, now);
+        if (resetPage || !result.groups[active]?.length) {
+            active = Object.keys(groups).find(key => result.groups[key].length);
+            page = 0;
+        }
+        if (!weightOnly) {
+            const labels = Object.keys(locks).map(key => names[key] + " " + locks[key]);
+            let conflict = "";
+            if (!result.visible.size) conflict = labels.length
+                ? "锁定冲突 · " + labels.join("、") + " 与当前筛选无匹配。已保留原选择。"
+                : "当前筛选无匹配，已保留原选择。";
+            else if (!result.visible.has(current)) conflict = "当前选择不符合筛选，已保留原方案。可主动选用其他匹配方案。";
+            message("conflict", conflict);
+            if (conflict) {
+                for (const key of Object.keys(locks)) {
+                    const b = button("解除" + names[key], () => toggle(key));
+                    b.dataset.unlock = key;
+                    $("conflict").append(b);
+                }
+                $("conflict").append(button("清除筛选", reset));
+            }
+            try { localStorage.setItem(storageKey, JSON.stringify({id: current.id, locks})); } catch {}
+            summary();
+            itinerary();
+        }
+        recommendations();
+        list();
+        plot();
+    }
+    function reset() {
+        $("filter-out").value = $("filter-back").value = "";
+        for (const id of ["within","refundable","daytime"]) $(id).checked = false;
+        update(true);
+    }
+    let timer;
+    function refresh() {
+        clearTimeout(timer);
+        update();
+        let next = Infinity;
+        for (const {expiry} of meta.values()) if (expiry > now) next = Math.min(next, expiry);
+        if (Number.isFinite(next)) timer = setTimeout(refresh, Math.min(2147483647, next - now + 1));
+    }
+    setup();
+    if (!current) return;
+    $("copy").onclick = $("copy-again").onclick = copy;
+    $("prev").onclick = () => { page--; list(); };
+    $("next").onclick = () => { page++; list(); };
+    $("reset").onclick = reset;
+    $("unlock").onclick = () => { locks = {}; update(true); };
+    $("weight").oninput = () => update(false, true);
+    for (const id of ["filter-out","filter-back","within","refundable","daytime"]) {
+        $(id).onchange = () => update(true);
+    }
+    window.addEventListener("resize", plot);
+    window.addEventListener("pageshow", event => { if (event.persisted) refresh(); });
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+    refresh();
+})();
+</script>
+</body>
+</html>

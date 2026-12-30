@@ -1,0 +1,148 @@
+{
+  "schema_version": 2,
+  "demo": true,
+  "query": {
+    "origin": "上海",
+    "destination": "成都",
+    "depart": "2027-01-08",
+    "return_date": "2027-01-10",
+    "out_window": "18:00-23:59",
+    "back_window": "18:00-23:59",
+    "adults": 2,
+    "rooms": 1,
+    "occupancy": [
+      2
+    ],
+    "bags_kg": [
+      20,
+      0
+    ],
+    "hotel_area": "春熙路",
+    "budget_fen": 400000
+  },
+  "transports": [
+    {
+      "quote": {
+        "id": "out1",
+        "amount_fen": 65000,
+        "source": "演示票务",
+        "currency": "CNY",
+        "unit": "person",
+        "basis": "known",
+        "observed_at": "2026-12-21T09:00:00+08:00",
+        "tax_included": true,
+        "available": 4,
+        "adults": 2,
+        "baggage_included": false,
+        "terms": "出发前可退改，需核对费用",
+        "baggage_fen": 10000
+      },
+      "direction": "out",
+      "mode": "flight",
+      "code": "TC101",
+      "origin": "上海虹桥",
+      "destination": "成都双流",
+      "depart_at": "2027-01-08T18:50:00+08:00",
+      "arrive_at": "2027-01-08T22:00:00+08:00",
+      "seat": "经济舱"
+    },
+    {
+      "quote": {
+        "id": "back1",
+        "amount_fen": 60000,
+        "source": "演示票务",
+        "currency": "CNY",
+        "unit": "person",
+        "basis": "known",
+        "observed_at": "2026-12-21T09:00:00+08:00",
+        "tax_included": true,
+        "available": 4,
+        "adults": 2,
+        "baggage_included": true,
+        "terms": "出发前可退改，需核对费用"
+      },
+      "direction": "back",
+      "mode": "flight",
+      "code": "TC102",
+      "origin": "成都双流",
+      "destination": "上海虹桥",
+      "depart_at": "2027-01-10T18:40:00+08:00",
+      "arrive_at": "2027-01-10T21:30:00+08:00",
+      "seat": "经济舱"
+    }
+  ],
+  "stays": [
+    {
+      "quote": {
+        "id": "stay1",
+        "amount_fen": 40000,
+        "source": "演示住宿",
+        "currency": "CNY",
+        "unit": "room_night",
+        "basis": "known",
+        "observed_at": "2026-12-21T09:00:00+08:00",
+        "tax_included": true,
+        "available": 4,
+        "adults": 2,
+        "baggage_included": true,
+        "terms": "前一天 18:00 前可免费取消",
+        "rooms": 1,
+        "nights": 2
+      },
+      "hotel": "春熙路·青禾旅店",
+      "room": "街景大床房",
+      "plan": "双早灵活价",
+      "checkin": "2027-01-08",
+      "checkout": "2027-01-10",
+      "capacity": 2,
+      "bed": "1.8 米大床",
+      "window": "外窗",
+      "breakfasts": 2,
+      "refundable": true,
+      "cancel_by": "2027-01-07T18:00:00+08:00",
+      "confirmed": true,
+      "desk_24h": true,
+      "hold_until": "2027-01-09T04:00:00+08:00"
+    }
+  ],
+  "transfers": [
+    {
+      "slot": "out_start",
+      "minutes": 35,
+      "amount_fen": 3000,
+      "estimated": true,
+      "unit": "car",
+      "source": "样例估算"
+    },
+    {
+      "slot": "out_end",
+      "minutes": 40,
+      "amount_fen": 3000,
+      "estimated": true,
+      "unit": "car",
+      "source": "样例估算"
+    },
+    {
+      "slot": "back_start",
+      "minutes": 40,
+      "amount_fen": 3000,
+      "estimated": true,
+      "unit": "car",
+      "source": "样例估算"
+    },
+    {
+      "slot": "back_end",
+      "minutes": 35,
+      "amount_fen": 3000,
+      "estimated": true,
+      "unit": "car",
+      "source": "样例估算"
+    }
+  ],
+  "provider_status": {
+    "demo": {
+      "status": "ok",
+      "reason": "合成示例，非实际库存"
+    }
+  }
+}

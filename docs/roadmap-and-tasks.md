@@ -1,5 +1,7 @@
 # trip-copilot v1 分阶段研发路线图与交接任务清单
 
+> **当前交付顺序**　A 先确定输入与报告契约，B 算价与离线交互、C 只读来源与配额在 A 后并行，D 集成和分级验收。以 [ADR-007](adr/0007-domestic-comparison.md) 和 [验收记录](acceptance.md) 为准。以下历史 M0–M4 清单的工期、免 Key 必得房价和渠道承诺已撤销。
+
 > **目标受众**：主力 Coding 实施阶段交接清单  
 > **预计首期总工期（M0 ~ M3）**：7 ~ 11 人日  
 > **前置基线**：严格遵守 [业务需求与交互效果规格书](./product-and-ux.md)、[v1 架构设计文档](./architecture.md) 与 [ADR-001 ~ ADR-006](./adr/0001-v1-architecture-decisions.md)，前端视觉与交互基线参照 [docs/demo/workbench-preview.html](./demo/workbench-preview.html)
